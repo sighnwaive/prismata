@@ -73,7 +73,14 @@ test('production workflow builds on native Windows, Linux, and macOS runners', a
   assert.match(workflow, /publish:\s*\n\s+description: Publish installers to a GitHub Release/);
   assert.match(workflow, /if: github\.event_name == 'push' \|\| inputs\.publish/);
   assert.match(workflow, /actions\/download-artifact@v6/);
+  assert.match(workflow, /Extract release notes from changelog/);
+  assert.match(workflow, /CHANGELOG\.md/);
+  assert.match(workflow, /--notes-file release-notes\.md/);
+  assert.match(workflow, /gh release list --limit 100/);
+  assert.match(workflow, /\*\*Full Changelog\*\*/);
+  assert.match(workflow, /\/compare\/\$\{compare_label\}/);
   assert.match(workflow, /gh release create/);
+  assert.match(workflow, /gh release edit/);
   assert.match(workflow, /gh release upload/);
   assert.match(workflow, /contents: write/);
   assert.match(workflow, /run: pnpm run build:\$\{\{ matrix\.target \}\}\n\s+working-directory: apps\/desktop/);

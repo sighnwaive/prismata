@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { resolvePackagedEsbuildBinary } from './esbuild-runtime.mjs';
+import { LATEST_RELEASE_ENDPOINT, fetchLatestRelease, isNewerVersion } from './update-check.js';
+
+const installedVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 if (app.isPackaged) {
   try {
@@ -147,6 +150,7 @@ const lifecycleManager = createDesktopLifecycleManager(async () => createDesktop
   dataFile: `${app.getPath('userData')}/prismata.state.sqlite`,
   lanHost: process.env.PRISMATA_LAN_HOST,
 }));
+let latestReleaseUrl;
 let activeAuth;
 let activeWindow;
 let activeJoystickWhisperRuntime;
@@ -246,6 +250,9 @@ function wireIpc() {
     ipcMain.handle(channel, listener);
     registeredIpcHandlers.add(channel);
   };
+  handle('updates:openRelease', () => {
+    if (latestReleaseUrl) return shell.openExternal(latestReleaseUrl);
+  });
   handle('desktop:getStatus', () => activeLifecycle.getStatus());
   handle('desktop:setLanEnabled', (_event, enabled) => enabled ? activeLifecycle.enableLan() : activeLifecycle.disableLan().then(() => activeLifecycle.getStatus()));
   ipcMain.handle('desktop:listNetworkInterfaces', () => activeLifecycle.listNetworkInterfaces());
@@ -510,6 +517,19 @@ async function createWindow() {
   const page = renderShellPage(status, contract.windowTitle);
 
   await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
+  void checkForUpdate(window);
+}
+
+async function checkForUpdate(window) {
+  try {
+    const release = await fetchLatestRelease(fetch, LATEST_RELEASE_ENDPOINT);
+    if (isNewerVersion(installedVersion, release.tag_name)) {
+      latestReleaseUrl = release.html_url;
+      window.webContents.send('update:available', { version: release.tag_name, url: release.html_url });
+    }
+  } catch {
+    // Update checks are best-effort and must not interfere with startup.
+  }
 }
 
 app.whenReady().then(async () => {

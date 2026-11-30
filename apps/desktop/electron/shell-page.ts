@@ -135,6 +135,18 @@ function hideErrorToast() { if (errorToastTimer !== undefined) { clearTimeout(er
   function showErrorWithContext(message, context) { displayError(message, context); }
   function showErrorWithSafeLogMessage(message, reportMessage) { displayError(message, undefined, reportMessage); }
  function showSuccess(message) { if (successToastTimer !== undefined) clearTimeout(successToastTimer); successMessage.textContent = message; success.hidden = false; successToastTimer = setTimeout(() => { success.hidden = true; successMessage.textContent = ''; successToastTimer = undefined; }, 5000); }
+  const removeUpdateAvailableListener = window.prismataDesktop.updates?.onUpdateAvailable?.((metadata) => {
+    showSuccess('Prismata ' + metadata.version + ' is available. Download it ');
+    const releaseLink = document.createElement('a');
+    releaseLink.textContent = 'here';
+    releaseLink.href = metadata.url;
+    releaseLink.addEventListener('click', (event) => {
+      event.preventDefault();
+      window.prismataDesktop.updates.openRelease();
+    });
+    successMessage.append(releaseLink, document.createTextNode('.'));
+  });
+  if (removeUpdateAvailableListener) window.addEventListener('pagehide', removeUpdateAvailableListener);
 $('desktop-error-dismiss').onclick = hideErrorToast;
 let currentAuthState = 'signed-out'; let joystickStreamIsLive = false;
 function userFacingAuthError(message) { return message === 'Joystick token refresh failed with HTTP 400' ? 'Joystick authentication could not be refreshed, please authenticate again.' : message; }

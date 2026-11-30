@@ -71,6 +71,7 @@ export type DesktopPreloadApi = {
   directMessage: DirectMessagePreloadApi;
   joystickWhispers: JoystickWhisperPreloadApi;
   joystickChatAutomations: JoystickChatAutomationPreloadApi;
+  updates: UpdatePreloadApi;
   supportLogs: SupportLogsPreloadApi;
 };
 
@@ -97,6 +98,12 @@ export type JoystickWhisperPreloadApi = {
 export type JoystickChatAutomationPreloadApi = {
   getSettings: () => Promise<JoystickChatAutomationSettings>;
   updateSettings: (settings: JoystickChatAutomationSettings) => Promise<JoystickChatAutomationSettings>;
+};
+
+export type UpdateNotificationMetadata = { version: string; url: string };
+export type UpdatePreloadApi = {
+  onUpdateAvailable: (listener: (metadata: UpdateNotificationMetadata) => void) => () => void;
+  openRelease: () => Promise<void>;
 };
 
 export function createReminderPreloadApi<T extends Partial<ReminderPreloadApi>>(input: T): T { return input; }

@@ -139,6 +139,14 @@ contextBridge.exposeInMainWorld('prismataDesktop', {
     getSettings: () => ipcRenderer.invoke('joystick-chat-automations:get-settings'),
     updateSettings: (settings) => ipcRenderer.invoke('joystick-chat-automations:update-settings', settings),
   },
+  updates: {
+    onUpdateAvailable: (listener) => {
+      const handler = (_event, metadata) => listener(metadata);
+      ipcRenderer.on('update:available', handler);
+      return () => ipcRenderer.removeListener('update:available', handler);
+    },
+    openRelease: () => ipcRenderer.invoke('updates:openRelease'),
+  },
   supportLogs: {
     reportError: (report) => ipcRenderer.invoke('support-logs:report-error', sanitizeSupportLogReport(report)),
     exportLogs: () => ipcRenderer.invoke('support-logs:export'),
