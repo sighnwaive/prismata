@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project adheres to Semantic Versioning.
 
+## [0.1.6]
+
+### Added
+- Added a persistent Activity Feed for follows and subscriptions, retaining the latest 200 events.
+- Added Joystick messages over ActionCable.
+- Added a version check at startup.
+
 ## [0.1.5]
 
 ### Added
