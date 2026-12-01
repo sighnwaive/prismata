@@ -94,7 +94,7 @@ const [
   { desktopOAuthRedirectUri },
   { startDesktopApp },
   { createDesktopLifecycle },
-  { parseJoystickTodoEvent, parseJoystickTipHistoryEvent },
+  { parseJoystickTodoEvent, parseJoystickTipHistoryEvent, parseJoystickActivityFeedEvent },
   { createDesktopAuthCoordinator },
   { createElectronCredentialStore },
   { createLoopbackCallbackServer },
@@ -158,6 +158,7 @@ let activeJoystickActionCableGateway;
 let removeJoystickWhisperStatusListener;
 let removeTodoListChangedListener;
 let removeTipHistoryChangedListener;
+let removeActivityFeedChangedListener;
 let joystickEventLogger;
 let joystickEventPruneTimer;
 let runtimeShutdownPromise;
@@ -232,6 +233,8 @@ function shutdownRuntime() {
     removeTodoListChangedListener = undefined;
     removeTipHistoryChangedListener?.();
     removeTipHistoryChangedListener = undefined;
+    removeActivityFeedChangedListener?.();
+    removeActivityFeedChangedListener = undefined;
   });
 
   return runtimeShutdownPromise;
@@ -307,6 +310,10 @@ function wireIpc() {
   handle('tip-history:list', async () => {
     await lifecycleReady;
     return activeLifecycle.listTipHistory();
+  });
+  handle('activity-feed:list', async () => {
+    await lifecycleReady;
+    return activeLifecycle.listActivityFeed();
   });
   handle('joystick-chat:list', () => joystickChatFeed.list());
   handle('joystick-chat:send', async (_event, request) => {
@@ -465,6 +472,8 @@ async function createWindow() {
       if (parsed) await activeLifecycle.addTodoFromJoystickEvent(parsed);
       const parsedHistory = parseJoystickTipHistoryEvent(event);
       if (parsedHistory) await activeLifecycle.addTipHistoryFromJoystickEvent(parsedHistory);
+      const parsedActivity = parseJoystickActivityFeedEvent(event);
+      if (parsedActivity) await activeLifecycle.addActivityFeedFromJoystickEvent(parsedActivity);
     },
     createGateway: (gatewayInput) => {
       const gateway = createJoystickActionCableGateway({
@@ -517,6 +526,9 @@ async function createWindow() {
   removeTipHistoryChangedListener = activeLifecycle.onTipHistoryChanged((history) => {
     activeWindow?.webContents.send('tip-history:listChanged', history);
   });
+  removeActivityFeedChangedListener = activeLifecycle.onActivityFeedChanged((snapshot) => {
+    activeWindow?.webContents.send('activity-feed:listChanged', snapshot);
+  });
   window.on('closed', () => {
     if (activeWindow === window) {
       activeWindow = undefined;
@@ -526,6 +538,8 @@ async function createWindow() {
       removeTodoListChangedListener = undefined;
       removeTipHistoryChangedListener?.();
       removeTipHistoryChangedListener = undefined;
+      removeActivityFeedChangedListener?.();
+      removeActivityFeedChangedListener = undefined;
       // macOS keeps the app alive when its last window closes. Stop the
       // background runtime there; on Windows/Linux, before-quit owns teardown.
       if (process.platform === 'darwin') void shutdownRuntime();
@@ -619,6 +633,8 @@ app.on('before-quit', (event) => {
     removeJoystickWhisperStatusListener = undefined;
     removeTodoListChangedListener?.();
     removeTodoListChangedListener = undefined;
+    removeActivityFeedChangedListener?.();
+    removeActivityFeedChangedListener = undefined;
     for (const channel of registeredIpcHandlers) ipcMain.removeHandler(channel);
     registeredIpcHandlers.clear();
     ipcWired = false;

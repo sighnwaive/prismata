@@ -10,7 +10,7 @@ test('local store uses SQLite WAL and persists settings across instances', async
   const directory = await mkdtemp(path.join(os.tmpdir(), 'prismata-store-'));
   const file = path.join(directory, 'state.sqlite');
   const first = await createLocalStore(file);
-  assert.equal(first.schemaVersion, 10);
+  assert.equal(first.schemaVersion, 11);
   await first.updateSettings({ theme: 'night' }, 'desktop');
 
   const second = await createLocalStore(file);

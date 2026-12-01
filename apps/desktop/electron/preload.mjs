@@ -104,6 +104,14 @@ contextBridge.exposeInMainWorld('prismataDesktop', {
       return () => ipcRenderer.removeListener('tip-history:listChanged', handler);
     },
   },
+  activityFeed: {
+    list: () => ipcRenderer.invoke('activity-feed:list'),
+    onListChanged: (listener) => {
+      const handler = (_event, snapshot) => listener(snapshot);
+      ipcRenderer.on('activity-feed:listChanged', handler);
+      return () => ipcRenderer.removeListener('activity-feed:listChanged', handler);
+    },
+  },
   joystickChat: {
     list: () => ipcRenderer.invoke('joystick-chat:list'),
     onListChanged: (listener) => {

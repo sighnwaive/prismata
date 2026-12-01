@@ -4,7 +4,7 @@ import type { ReminderRecord, ReminderSettings } from '../src/reminder-settings.
 import type { JoystickWhisperSettings } from '../src/joystick-whisper-settings.js';
 import type { JoystickChatAutomationSettings } from '../src/joystick-chat-automations.js';
 import type { JoystickWhisperStatus } from './joystick-whisper-runtime.js';
-import type { TipHistoryRecord, TodoRecord } from '../src/local-store.js';
+import type { ActivityFeedRecord, TipHistoryRecord, TodoRecord } from '../src/local-store.js';
 import type { JoystickChatMessage } from '../src/joystick-chat-feed.js';
 import type { SupportLogContext } from '../src/support-log.js';
 import type { DirectMessageRequest } from '../src/direct-message.js';
@@ -45,6 +45,11 @@ export type TipHistoryPreloadApi = {
   onListChanged: (listener: (history: TipHistoryRecord[]) => void) => () => void;
 };
 
+export type ActivityFeedPreloadApi = {
+  list: () => Promise<ActivityFeedRecord[]>;
+  onListChanged: (listener: (snapshot: ActivityFeedRecord[]) => void) => () => void;
+};
+
 export type JoystickChatPreloadApi = {
   list: () => Promise<JoystickChatMessage[]>;
   onListChanged: (listener: (messages: JoystickChatMessage[]) => void) => () => void;
@@ -67,6 +72,7 @@ export type DesktopPreloadApi = {
   admin: DesktopAdminPreloadApi;
   todos: TodoPreloadApi;
   tipHistory: TipHistoryPreloadApi;
+  activityFeed: ActivityFeedPreloadApi;
   joystickChat: JoystickChatPreloadApi;
   publicChat: PublicChatPreloadApi;
   actionCable: ActionCablePreloadApi;
@@ -148,6 +154,23 @@ export function createTipHistoryPreloadApi(input: TipHistoryPreloadApi): TipHist
       let active = true;
       const unsubscribe = input.onListChanged((history) => {
         if (active) listener(history);
+      });
+      return () => {
+        if (!active) return;
+        active = false;
+        unsubscribe();
+      };
+    },
+  };
+}
+
+export function createActivityFeedPreloadApi(input: ActivityFeedPreloadApi): ActivityFeedPreloadApi {
+  return {
+    list: () => input.list(),
+    onListChanged(listener) {
+      let active = true;
+      const unsubscribe = input.onListChanged((snapshot) => {
+        if (active) listener(snapshot);
       });
       return () => {
         if (!active) return;

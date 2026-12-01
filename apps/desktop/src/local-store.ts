@@ -15,12 +15,14 @@ export type TodoRecord = { id: string; itemName: string; viewer?: string; note?:
 export type TodoInput = { itemName: unknown; viewer?: unknown; note?: unknown };
 export type JoystickTodoEventInput = { eventId: string; itemName: string; viewer?: string; tokenAmount?: number; occurredAt?: string; source?: SourceLabel };
 export type TipHistoryRecord = { eventId: string; title: string; viewer?: string; amount?: number; occurredAt?: string; source?: SourceLabel };
+export type ActivityFeedRecord = { eventId: string; type: 'followed' | 'subscribed'; username: string; occurredAt: string };
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 const EPOCH = new Date(0).toISOString();
 const WHISPER_ATTEMPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const TODO_COMPLETION_RETENTION_MS = 30_000;
 const JOYSTICK_TODO_EVENT_ID_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const ACTIVITY_FEED_RETENTION_COUNT = 200;
 const TODO_ITEM_NAME_MAX_LENGTH = 200;
 const TODO_VIEWER_MAX_LENGTH = 100;
 const TODO_NOTE_MAX_LENGTH = 2_000;
@@ -36,6 +38,7 @@ export async function createLocalStore(file: string, options: { now?: () => numb
   db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   migrate(db, legacy);
+  pruneActivityFeed(db);
   const storedSettings = db.prepare('SELECT value FROM settings WHERE id = 1').get() as { value: string };
   const normalizedSettings = normalizePersistedSettings(JSON.parse(storedSettings.value));
   if (JSON.stringify(normalizedSettings) !== storedSettings.value) {
@@ -166,6 +169,21 @@ export async function createLocalStore(file: string, options: { now?: () => numb
       return db.prepare(`SELECT event_id AS eventId, title, viewer, amount, occurred_at AS occurredAt, source
         FROM tip_history ORDER BY occurred_at DESC, event_id`).all().map(mapTipHistoryRecord);
     },
+    async recordActivityFeed(input: ActivityFeedRecord): Promise<ActivityFeedRecord | null> {
+      const entry = normalizeActivityFeedRecord(input);
+      const result = db.transaction(() => {
+        const inserted = db.prepare(`INSERT INTO activity_feed (event_id, type, username, occurred_at)
+          VALUES (?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`)
+          .run(entry.eventId, entry.type, entry.username, entry.occurredAt);
+        if (inserted.changes === 1) pruneActivityFeed(db);
+        return inserted;
+      })();
+      return result.changes === 1 ? entry : null;
+    },
+    async listActivityFeed(): Promise<ActivityFeedRecord[]> {
+      return db.prepare(`SELECT event_id AS eventId, type, username, occurred_at AS occurredAt
+        FROM activity_feed ORDER BY occurred_at DESC, event_id DESC`).all().map(mapActivityFeedRecord);
+    },
     async completeTodo(id: string): Promise<boolean> {
       const completedAt = new Date(readNow(now)).toISOString();
       return db.prepare('UPDATE todos SET completed_at = ? WHERE id = ? AND completed_at IS NULL').run(completedAt, id).changes === 1;
@@ -249,6 +267,21 @@ function normalizeTipHistoryRecord(input: TipHistoryRecord): TipHistoryRecord {
     ...(occurredAt ? { occurredAt } : {}),
     ...(source ? { source } : {}),
   };
+}
+
+function normalizeActivityFeedRecord(input: ActivityFeedRecord): ActivityFeedRecord {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Activity Feed input must be an object');
+  const eventId = normalizeJoystickTodoEventId(input.eventId);
+  if (input.type !== 'followed' && input.type !== 'subscribed') throw new TypeError('unknown Activity Feed event type');
+  const username = normalizeTodoText(input.username, 'username', TODO_VIEWER_MAX_LENGTH, true)!;
+  const occurredAt = normalizeTodoOccurredAt(input.occurredAt);
+  if (!occurredAt) throw new TypeError('occurredAt must be a valid date');
+  return { eventId, type: input.type, username, occurredAt };
+}
+
+function mapActivityFeedRecord(row: unknown): ActivityFeedRecord {
+  const entry = row as ActivityFeedRecord;
+  return normalizeActivityFeedRecord(entry);
 }
 
 function mapTipHistoryRecord(row: unknown): TipHistoryRecord {
@@ -379,4 +412,21 @@ function migrate(db: Database.Database, legacy?: LegacyState) {
     })();
   }
   if (version < 10) db.exec(`DELETE FROM todos WHERE source = 'Tips' AND lower(trim(item_name)) IN ('token tip', 'tip menu: null'); PRAGMA user_version = 10;`);
+  if (version < 11) db.exec(`CREATE TABLE IF NOT EXISTS activity_feed (
+      event_id TEXT PRIMARY KEY,
+      type TEXT NOT NULL CHECK (type IN ('followed', 'subscribed')),
+      username TEXT NOT NULL,
+      occurred_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS activity_feed_occurred_at ON activity_feed (occurred_at DESC);
+    PRAGMA user_version = 11;`);
+}
+
+function pruneActivityFeed(db: Database.Database) {
+  db.prepare(`DELETE FROM activity_feed
+    WHERE event_id IN (
+      SELECT event_id FROM activity_feed
+      ORDER BY occurred_at DESC, event_id DESC
+      LIMIT -1 OFFSET ?
+    )`).run(ACTIVITY_FEED_RETENTION_COUNT);
 }

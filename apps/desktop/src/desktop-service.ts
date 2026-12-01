@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import { createLocalStore, type DeviceRecord, type JoystickTodoEventInput, type SourceLabel, type TipHistoryRecord, type TodoInput, type TodoRecord } from './local-store.js';
+import { createLocalStore, type ActivityFeedRecord, type DeviceRecord, type JoystickTodoEventInput, type SourceLabel, type TipHistoryRecord, type TodoInput, type TodoRecord } from './local-store.js';
 import { CONFIRMATION_CODE_ALPHABET, CONFIRMATION_CODE_LENGTH, isConfirmationCode } from '@prismata/sync';
 
 type Request = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> };
@@ -117,6 +117,22 @@ export function parseJoystickTipHistoryEvent(event: unknown): TipHistoryRecord |
   };
 }
 
+/** Parse only allowlisted live follow and subscription fields for the Activity Feed. */
+export function parseJoystickActivityFeedEvent(event: unknown): ActivityFeedRecord | null {
+  if (!isRecord(event) || event.v !== 2 || (event.type !== 'followed' && event.type !== 'subscribed')
+    || typeof event.id !== 'string' || !event.id.trim() || event.id.trim().length > 512
+    || typeof event.occurred_at !== 'string' || !Number.isFinite(new Date(event.occurred_at).getTime())
+    || !isRecord(event.data)) return null;
+  const username = optionalViewer(event.data.who);
+  if (!username) return null;
+  return {
+    eventId: event.id.trim(),
+    type: event.type,
+    username,
+    occurredAt: new Date(event.occurred_at).toISOString(),
+  };
+}
+
 export async function createDesktopService(options: ServiceOptions = {}) {
   const now = options.now ?? Date.now;
   const store = await createLocalStore(options.dataFile ?? ':memory:', { now });
@@ -214,6 +230,8 @@ export async function createDesktopService(options: ServiceOptions = {}) {
       createJoystickTodoFromEvent: (input: JoystickTodoEventInput): Promise<TodoRecord | null> => store.createJoystickTodoFromEvent(input),
       recordTipHistory: (input: TipHistoryRecord): Promise<TipHistoryRecord | null> => store.recordTipHistory(input),
       listTipHistory: (): Promise<TipHistoryRecord[]> => store.listTipHistory(),
+      recordActivityFeed: (input: ActivityFeedRecord): Promise<ActivityFeedRecord | null> => store.recordActivityFeed(input),
+      listActivityFeed: (): Promise<ActivityFeedRecord[]> => store.listActivityFeed(),
       completeTodo: (id: string): Promise<boolean> => store.completeTodo(id),
       undoCompleteTodo: (id: string): Promise<boolean> => store.undoCompleteTodo(id),
       removeTodo: (id: string): Promise<boolean> => store.removeTodo(id),

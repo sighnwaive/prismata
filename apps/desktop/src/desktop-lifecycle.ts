@@ -2,7 +2,7 @@ import * as os from 'node:os';
 import { isReachableAddress as isCanonicalReachableAddress } from './ip-address.js';
 import { createDesktopService } from './desktop-service.js';
 import { createMdnsDiscoveryAdapter, type DiscoveryAdapter } from './discovery.js';
-import type { JoystickTodoEventInput, SettingsSnapshot, TipHistoryRecord, TodoRecord } from './local-store.js';
+import type { ActivityFeedRecord, JoystickTodoEventInput, SettingsSnapshot, TipHistoryRecord, TodoRecord } from './local-store.js';
 import { certificateCoversHost, createProtectedFileStore, createTransportIdentityStore } from './transport-identity.js';
 
 export type NetworkInterfaceChoice = { name: string; address: string; family: 'IPv4' | 'IPv6' };
@@ -32,6 +32,7 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
   let activeCertificate: string | undefined;
   const todoListeners = new Set<(snapshot: TodoRecord[]) => void>();
   const tipHistoryListeners = new Set<(snapshot: TipHistoryRecord[]) => void>();
+  const activityFeedListeners = new Set<(snapshot: ActivityFeedRecord[]) => void>();
   const todoExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function clearTodoExpiryTimers() {
@@ -47,6 +48,11 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
   async function listServiceTipHistory(): Promise<TipHistoryRecord[]> {
     const listTipHistory = (service as typeof service & { listTipHistory?: () => Promise<TipHistoryRecord[]> }).listTipHistory;
     return typeof listTipHistory === 'function' ? listTipHistory.call(service) : [];
+  }
+
+  async function listServiceActivityFeed(): Promise<ActivityFeedRecord[]> {
+    const listActivityFeed = (service as typeof service & { listActivityFeed?: () => Promise<ActivityFeedRecord[]> }).listActivityFeed;
+    return typeof listActivityFeed === 'function' ? listActivityFeed.call(service) : [];
   }
 
   function getServiceTime(): number {
@@ -95,6 +101,17 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
         listener(snapshot.map((entry) => ({ ...entry })));
       } catch {
         // History listeners are independent from persistence and one another.
+      }
+    }
+  }
+
+  async function publishActivityFeedSnapshot() {
+    const snapshot = await listServiceActivityFeed();
+    for (const listener of activityFeedListeners) {
+      try {
+        listener(snapshot.map((entry) => ({ ...entry })));
+      } catch {
+        // Feed listeners are independent from persistence and one another.
       }
     }
   }
@@ -159,6 +176,24 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
     onTipHistoryChanged(listener: (snapshot: TipHistoryRecord[]) => void) {
       tipHistoryListeners.add(listener);
       return () => tipHistoryListeners.delete(listener);
+    },
+    async listActivityFeed() {
+      if (!service) throw new Error('desktop service is unavailable');
+      return listServiceActivityFeed();
+    },
+    async addActivityFeedFromJoystickEvent(entry: ActivityFeedRecord) {
+      if (!service) throw new Error('desktop service is unavailable');
+      const recordActivityFeed = (service as typeof service & {
+        recordActivityFeed?: (input: ActivityFeedRecord) => Promise<ActivityFeedRecord | null>;
+      }).recordActivityFeed;
+      if (typeof recordActivityFeed !== 'function') return null;
+      const added = await recordActivityFeed.call(service, entry);
+      if (added) await publishActivityFeedSnapshot();
+      return added;
+    },
+    onActivityFeedChanged(listener: (snapshot: ActivityFeedRecord[]) => void) {
+      activityFeedListeners.add(listener);
+      return () => activityFeedListeners.delete(listener);
     },
     async completeTodo(id: string) {
       if (!service) throw new Error('desktop service is unavailable');
