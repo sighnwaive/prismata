@@ -885,13 +885,15 @@ test('caught Drop-in automation save failure reports only the edited public mess
     'unrelated automation settings are not dumped into the report');
 });
 
-test('failed direct-message sends log a static error instead of a server response that may echo message text', async () => {
+test('failed direct-message sends log a static error instead of a server response that may echo private data', async () => {
   const reports: ErrorReport[] = [];
+  const directMessageRecipient = 'PRIVATE-RECIPIENT-SENTINEL';
   const directMessageText = 'PRIVATE-DIRECT-MESSAGE-SENTINEL';
   const harness = createShellHarness(async () => {}, {
     reportError: async (report) => { reports.push(report); },
     sendDirectMessage: async () => { throw new Error(`Request rejected for message: ${directMessageText}`); },
   });
+  harness.element('direct-message-recipient').value = directMessageRecipient;
   harness.element('direct-message-input').value = directMessageText;
 
   await harness.element('direct-message-send').onclick?.();
@@ -899,8 +901,8 @@ test('failed direct-message sends log a static error instead of a server respons
   assert.equal(reports.length, 1, 'the caught send failure remains diagnosable');
   assert.equal(reports[0]?.message, 'Unable to send direct message.',
     'only a static safe failure is included in support logs');
-  assert.doesNotMatch(JSON.stringify(reports[0]), /PRIVATE-DIRECT-MESSAGE-SENTINEL/,
-    'direct-message text is not included in the support-log report');
+  assert.doesNotMatch(JSON.stringify(reports[0]), /PRIVATE-RECIPIENT-SENTINEL|PRIVATE-DIRECT-MESSAGE-SENTINEL/,
+    'neither recipient nor direct-message text is included in the support-log report');
   assert.match(harness.element('desktop-error-message').textContent, /PRIVATE-DIRECT-MESSAGE-SENTINEL/,
     'the full error remains available to the user in the UI');
 });

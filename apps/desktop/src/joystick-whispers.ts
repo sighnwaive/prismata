@@ -1,33 +1,17 @@
-import { fetchWithJoystickDiagnostics, type JoystickTrafficDiagnostic } from './joystick-traffic-diagnostics.js';
 import { interpolateMessageTemplate } from './message-template.js';
 import { isJoystickStreamLive, type JoystickStreamStateReader } from './joystick-stream-state.js';
 
-export const JOYSTICK_WHISPERS_ENDPOINT = 'https://api.joystick.tv/api/v1/chat/whispers';
-
-type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
+type WhisperAction = { action: 'send_whisper'; username: string; text: string };
+type ActionCableSender = (action: WhisperAction) => Promise<unknown> | unknown;
 
 function isUsername(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '' && !/\s/.test(value);
 }
 
-function unconfirmedWhisperError(status?: number): Error {
-  const error = new Error('Joystick whisper delivery could not be confirmed') as Error & { status?: number };
-  if (status !== undefined) error.status = status;
-  return error;
-}
-
 export function createJoystickWhisperClient(input: {
-  accessToken: string;
   getStreamState: JoystickStreamStateReader;
-  fetchImpl?: FetchLike;
-  onDiagnostic?: JoystickTrafficDiagnostic;
+  sendAction: ActionCableSender;
 }) {
-  if (typeof input.accessToken !== 'string' || input.accessToken.trim() === '') {
-    throw new TypeError('accessToken is required');
-  }
-  const fetchImpl = input.fetchImpl ?? globalThis.fetch;
-  if (!fetchImpl) throw new Error('fetch is required');
-
   return {
     async sendWhisper(whisper: { username: string; text: string }): Promise<void> {
       if (!isUsername(whisper.username)) throw new TypeError('username is required');
@@ -35,27 +19,11 @@ export function createJoystickWhisperClient(input: {
       if (!isJoystickStreamLive(input.getStreamState)) {
         throw new Error('Joystick whispers are only available while your stream is live');
       }
-
-      const response = await fetchWithJoystickDiagnostics(fetchImpl, JOYSTICK_WHISPERS_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${input.accessToken}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ username: whisper.username, text: whisper.text }),
-      }, input.onDiagnostic);
-      if (!response.ok) throw unconfirmedWhisperError(response.status);
-
-      let body: unknown;
-      try {
-        body = await response.json();
-      } catch {
-        throw unconfirmedWhisperError();
-      }
-      if (!isRecord(body) || body.sent !== true || typeof body.username !== 'string'
-        || body.username.toLowerCase() !== whisper.username.toLowerCase()) {
-        throw unconfirmedWhisperError();
-      }
+      await input.sendAction({
+        action: 'send_whisper',
+        username: whisper.username,
+        text: whisper.text,
+      });
     },
   };
 }
@@ -120,7 +88,7 @@ export function createJoystickWhisperAutomation(input: {
       if (!claimed) return;
     } else {
       if (attempted.has(key)) return;
-      // Mark before sending: a rejected request may still have reached Joystick.
+      // Mark before sending: a rejected action may still have reached Joystick.
       attempted.add(key);
     }
     if (!isJoystickStreamLive(input.getStreamState)) return;

@@ -30,6 +30,7 @@ type AuthSession = {
 type GatewayInput = {
   getAccessToken: () => string | undefined;
   getGrantedPermissions: () => readonly string[];
+  getChannelId: () => string | undefined;
   onEvent: (event: unknown) => Promise<void>;
   onStatus: (status: { state: JoystickWhisperConnectionState }) => void;
 };
@@ -269,6 +270,10 @@ export function createJoystickWhisperRuntime(input: {
   const gateway = input.createGateway({
     getAccessToken: () => currentSession()?.accessToken,
     getGrantedPermissions: () => currentSession()?.grantedPermissions ?? [],
+    getChannelId: () => {
+      const session = currentSession();
+      return stableIdentity(session?.identity?.id) || stableIdentity(session?.userId) || undefined;
+    },
     onEvent: handleEvent,
     onStatus: (reported) => updateConnection(reported?.state),
   });

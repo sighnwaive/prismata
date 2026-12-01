@@ -3,12 +3,20 @@ import { diagnoseJoystickTraffic, type JoystickTrafficDiagnostic } from './joyst
 const JOYSTICK_GATEWAY_URL = 'wss://api.joystick.tv/cable';
 const ACTIONCABLE_PROTOCOL = 'actioncable-v1-json';
 const GATEWAY_IDENTIFIER = JSON.stringify({ channel: 'GatewayChannel', event_version: 'v2' });
+// ActionCable resolves `message` commands by the exact subscription identifier.
+// Keep event_version so actions route to the confirmed v2 subscription.
+const ACTION_IDENTIFIER = GATEWAY_IDENTIFIER;
 const REQUIRED_PERMISSIONS = ['stream:read'] as const;
+
+export type JoystickActionCableAction =
+  | { action: 'send_message'; text: string }
+  | { action: 'send_whisper'; username: string; text: string };
 
 type GatewayState = 'connected' | 'reconnecting' | 'unavailable';
 type GatewayStatus = { state: GatewayState };
 type SocketEvent = { data?: unknown; code?: number; reason?: string };
 type GatewaySocket = {
+  readyState?: number;
   addEventListener: (type: string, listener: (event: SocketEvent) => void) => void;
   send: (value: string) => void;
   close: () => void;
@@ -32,10 +40,13 @@ function defaultScheduleReconnect(callback: () => Promise<void>, delayMs: number
 export function createJoystickActionCableGateway(input: {
   getAccessToken: () => string | undefined;
   getGrantedPermissions: () => readonly string[];
+  getChannelId?: () => string | undefined;
   socketFactory?: (url: string, protocols: string[]) => GatewaySocket;
   onEventEnvelope?: (event: unknown) => unknown;
   onEvent?: (event: unknown) => unknown;
   onStatus?: (status: GatewayStatus) => unknown;
+  onActionError?: (error: string) => unknown;
+  onActionSent?: (action: JoystickActionCableAction) => void;
   onDiagnostic?: JoystickTrafficDiagnostic;
   maxReconnectAttempts?: number;
   reconnectDelayMs?: (attempt: number) => number;
@@ -231,6 +242,12 @@ export function createJoystickActionCableGateway(input: {
         const frame = parseFrame(event.data);
         if (!isRecord(frame)) return;
         diagnoseInboundFrame(input.onDiagnostic, currentEndpoint, frame);
+        const actionError = typeof frame.error === 'string' ? frame.error
+          : isRecord(frame.message) && typeof frame.message.error === 'string' ? frame.message.error : undefined;
+        if (actionError) {
+          try { input.onActionError?.(actionError); } catch { /* Action error observers cannot disrupt the gateway. */ }
+          return;
+        }
 
         if (frame.type === 'welcome') {
           if (subscriptionRequested) return;
@@ -333,6 +350,54 @@ export function createJoystickActionCableGateway(input: {
       closeCurrentSocket();
       reconnectAttempts = 0;
       await openSocket();
+    },
+
+    async sendAction(action: JoystickActionCableAction): Promise<void> {
+      if (!running || !socket || !subscribed
+        || (typeof socket.readyState === 'number' && socket.readyState !== 1)) {
+        throw new Error('Joystick ActionCable connection is unavailable');
+      }
+      const permission = action.action === 'send_message' ? 'chat:write' : 'chat:whisper:write';
+      let permissions: readonly string[];
+      try {
+        permissions = input.getGrantedPermissions();
+      } catch {
+        throw new Error('Joystick action permission is unavailable');
+      }
+      if (!permissions.includes(permission)) throw new Error(`Joystick action requires ${permission}`);
+
+      const channelId = input.getChannelId?.();
+      if (typeof channelId !== 'string' || !channelId.trim()) throw new Error('Joystick channel identity is unavailable');
+      if (typeof action.text !== 'string' || !action.text.trim()) throw new TypeError('text is required');
+      if (action.action === 'send_whisper'
+        && (typeof action.username !== 'string' || !action.username.trim() || /\s/.test(action.username))) {
+        throw new TypeError('username is required');
+      }
+
+      const frame = {
+        command: 'message',
+        identifier: ACTION_IDENTIFIER,
+        data: JSON.stringify({ ...action, channel_id: channelId }),
+      };
+      try {
+        socket.send(JSON.stringify(frame));
+        diagnoseJoystickTraffic(input.onDiagnostic, {
+          direction: 'outbound',
+          transport: 'websocket',
+          event: 'message',
+          endpoint: currentEndpoint,
+          payload: frame,
+        });
+        try { input.onActionSent?.(action); } catch { /* Local observers cannot turn a socket send into a failure. */ }
+      } catch {
+        diagnoseJoystickTraffic(input.onDiagnostic, {
+          direction: 'inbound',
+          transport: 'websocket',
+          event: 'send_error',
+          endpoint: currentEndpoint,
+        });
+        throw new Error('Joystick ActionCable action could not be sent');
+      }
     },
 
     stop,

@@ -1,8 +1,10 @@
-import { createJoystickChatClient } from './joystick-chat.js';
-import type { JoystickTrafficDiagnostic } from './joystick-traffic-diagnostics.js';
+import { createJoystickWhisperClient } from './joystick-whispers.js';
 import { isJoystickStreamLive, type JoystickStreamStateReader } from './joystick-stream-state.js';
 
 export const DIRECT_MESSAGE_MAX_LENGTH = 500;
+
+export type DirectMessageRequest = { username: string; text: string };
+type WhisperAction = { action: 'send_whisper'; username: string; text: string };
 
 export function normalizeDirectMessage(value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') throw new TypeError('Message is required');
@@ -10,21 +12,30 @@ export function normalizeDirectMessage(value: unknown): string {
   return value;
 }
 
+function normalizeRecipientUsername(value: unknown): string {
+  if (typeof value !== 'string' || value.trim() === '' || /\s/.test(value)) {
+    throw new TypeError('Recipient username is required');
+  }
+  return value;
+}
+
 export function createDirectMessageSender(input: {
   getAccessToken: () => string | undefined;
   getStreamState: JoystickStreamStateReader;
-  onMessageSent?: (text: string, response: unknown) => void;
-  createClient?: (accessToken: string) => Pick<ReturnType<typeof createJoystickChatClient>, 'sendMessage'>;
-  fetchImpl?: typeof fetch;
-  onDiagnostic?: JoystickTrafficDiagnostic;
+  sendAction?: (action: WhisperAction) => Promise<unknown> | unknown;
+  createClient?: (accessToken: string) => Pick<ReturnType<typeof createJoystickWhisperClient>, 'sendWhisper'>;
   log?: (message: string) => void;
 }) {
   const log = input.log ?? (() => undefined);
   return async (value: unknown): Promise<void> => {
-    const text = normalizeDirectMessage(value);
+    const request = value && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : {};
+    const username = normalizeRecipientUsername(request.username);
+    const text = normalizeDirectMessage(request.text);
     if (!isJoystickStreamLive(input.getStreamState)) {
       log('Direct message skipped: stream is not live');
-      throw new Error('Joystick chat is only available while your stream is live');
+      throw new Error('Joystick whispers are only available while your stream is live');
     }
     const accessToken = input.getAccessToken();
     if (!accessToken) {
@@ -32,14 +43,11 @@ export function createDirectMessageSender(input: {
       throw new Error('Authenticated Joystick session unavailable');
     }
     try {
-      const client = input.createClient?.(accessToken) ?? createJoystickChatClient({
-        accessToken,
+      const client = input.createClient?.(accessToken) ?? createJoystickWhisperClient({
         getStreamState: input.getStreamState,
-        fetchImpl: input.fetchImpl,
-        onDiagnostic: input.onDiagnostic,
+        sendAction: input.sendAction ?? (() => { throw new Error('Joystick ActionCable sender is unavailable'); }),
       });
-      const response = await client.sendMessage({ text });
-      try { input.onMessageSent?.(text, response); } catch { /* The UI feed cannot turn a successful delivery into a send failure. */ }
+      await client.sendWhisper({ username, text });
     } catch (error) {
       log('Direct message delivery failed');
       throw error instanceof Error ? error : new Error('Direct message delivery failed');

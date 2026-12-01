@@ -7,6 +7,7 @@ import type { JoystickWhisperStatus } from './joystick-whisper-runtime.js';
 import type { TipHistoryRecord, TodoRecord } from '../src/local-store.js';
 import type { JoystickChatMessage } from '../src/joystick-chat-feed.js';
 import type { SupportLogContext } from '../src/support-log.js';
+import type { DirectMessageRequest } from '../src/direct-message.js';
 
 export type DesktopAuthPreloadApi = {
   getSnapshot: () => Promise<DesktopAuthSnapshot>;
@@ -67,6 +68,8 @@ export type DesktopPreloadApi = {
   todos: TodoPreloadApi;
   tipHistory: TipHistoryPreloadApi;
   joystickChat: JoystickChatPreloadApi;
+  publicChat: PublicChatPreloadApi;
+  actionCable: ActionCablePreloadApi;
   reminder: ReminderPreloadApi;
   directMessage: DirectMessagePreloadApi;
   joystickWhispers: JoystickWhisperPreloadApi;
@@ -75,7 +78,15 @@ export type DesktopPreloadApi = {
   supportLogs: SupportLogsPreloadApi;
 };
 
-export type DirectMessagePreloadApi = { send: (text: string) => Promise<{ ok: true }> };
+export type PublicChatPreloadApi = {
+  sendMessage: (message: { text: string }) => Promise<{ ok: true }>;
+};
+
+export type ActionCablePreloadApi = {
+  onActionError: (listener: () => void) => () => void;
+};
+
+export type DirectMessagePreloadApi = { send: (request: DirectMessageRequest | string) => Promise<{ ok: true }> };
 
 export type ReminderPreloadApi = {
   get: () => Promise<ReminderSettings>;

@@ -154,6 +154,7 @@ let latestReleaseUrl;
 let activeAuth;
 let activeWindow;
 let activeJoystickWhisperRuntime;
+let activeJoystickActionCableGateway;
 let removeJoystickWhisperStatusListener;
 let removeTodoListChangedListener;
 let removeTipHistoryChangedListener;
@@ -166,19 +167,37 @@ const authStateListeners = new Set();
 const registeredIpcHandlers = new Set();
 const getJoystickStreamState = () => activeJoystickWhisperRuntime?.getStatus().stream.state ?? 'unknown';
 const joystickChatCooldown = createJoystickChatCooldown();
+const manualPublicChatCooldown = joystickChatCooldown;
 const joystickChatFeed = createJoystickChatFeed();
-const addSentJoystickChatMessage = (text, response) => joystickChatFeed.onMessageSent(text, response);
+function sendJoystickAction(action) {
+  if (!activeJoystickActionCableGateway) throw new Error('Joystick ActionCable connection is unavailable');
+  return activeJoystickActionCableGateway.sendAction(action);
+}
+async function sendManualPublicChatMessage(text) {
+  await createAuthenticatedJoystickChatSender({
+    getAccessToken: () => activeAuth?.getSession()?.accessToken,
+    getStreamState: getJoystickStreamState,
+    sendAction: sendJoystickAction,
+    cooldown: manualPublicChatCooldown,
+    log: (message) => developmentLog('warn', `[Joystick] ${message}`),
+    throwIfUnavailable: true,
+    throwOnError: true,
+  })({ message: text });
+  return { ok: true };
+}
 async function sendDropInChatMessage(accessToken, text) {
   const session = activeAuth?.getSession();
   if (!session || session.accessToken !== accessToken || !session.grantedPermissions.includes('chat:write')) {
     throw new Error('Public chat permission is unavailable');
   }
-  const client = createJoystickChatClient({ accessToken, getStreamState: getJoystickStreamState, onDiagnostic: joystickTrafficDiagnostic });
+  const client = createJoystickChatClient({
+    getStreamState: getJoystickStreamState,
+    sendAction: sendJoystickAction,
+  });
   // These messages are explicitly configured per Drop-in event, so do not apply
   // the generic identical-message cooldown used by scheduled chat sends.
-  const response = await client.sendMessage({ text });
-  addSentJoystickChatMessage(text, response);
-  return response;
+  await client.sendMessage({ text });
+  return { ok: true };
 }
 joystickChatFeed.onListChanged((messages) => {
   activeWindow?.webContents.send('joystick-chat:listChanged', messages);
@@ -198,6 +217,7 @@ function shutdownRuntime() {
   const runtime = activeJoystickWhisperRuntime;
   const auth = activeAuth;
   activeJoystickWhisperRuntime = undefined;
+  activeJoystickActionCableGateway = undefined;
   activeAuth = undefined;
 
   runtimeShutdownPromise = Promise.all([
@@ -219,14 +239,12 @@ function shutdownRuntime() {
 
 const flipACoinScheduler = createFlipACoinScheduler({
   getSettings: async () => (await activeLifecycle?.getSettings())?.settings ?? {},
-  // Joystick's REST API targets the authenticated channel; it does not accept
-  // a chat name. The scheduler therefore carries only the message text.
+  // The ActionCable action targets the authenticated channel via channel_id.
   send: createAuthenticatedJoystickChatSender({
     getAccessToken: () => activeAuth?.getSession()?.accessToken,
     getStreamState: getJoystickStreamState,
+    sendAction: sendJoystickAction,
     cooldown: joystickChatCooldown,
-    onMessageSent: addSentJoystickChatMessage,
-    onDiagnostic: joystickTrafficDiagnostic,
     log: (message) => developmentLog('warn', `[Joystick] ${message}`),
   }),
 });
@@ -234,9 +252,8 @@ const testReminderScheduler = createFlipACoinScheduler({
   send: createAuthenticatedJoystickChatSender({
     getAccessToken: () => activeAuth?.getSession()?.accessToken,
     getStreamState: getJoystickStreamState,
+    sendAction: sendJoystickAction,
     cooldown: joystickChatCooldown,
-    onMessageSent: addSentJoystickChatMessage,
-    onDiagnostic: joystickTrafficDiagnostic,
     log: (message) => developmentLog('warn', `[Joystick] ${message}`),
     throwIfUnavailable: true,
     throwOnError: true,
@@ -292,6 +309,12 @@ function wireIpc() {
     return activeLifecycle.listTipHistory();
   });
   handle('joystick-chat:list', () => joystickChatFeed.list());
+  handle('joystick-chat:send', async (_event, request) => {
+    const text = request && typeof request === 'object' && !Array.isArray(request)
+      ? request.text
+      : undefined;
+    return sendManualPublicChatMessage(text);
+  });
   handle('auth:getSnapshot', () => activeAuth.getSnapshot());
   handle('auth:signInWithJoystick', async () => {
     await activeAuth.signInWithJoystick();
@@ -374,13 +397,14 @@ function wireIpc() {
     await testReminderScheduler.testNow(record);
     return { ok: true };
   });
-  ipcMain.handle('direct-message:send', async (_event, text) => {
+  ipcMain.handle('direct-message:send', async (_event, request) => {
+    // Preserve the original text-only public send contract for existing callers.
+    if (typeof request === 'string') return sendManualPublicChatMessage(request);
     await createDirectMessageSender({
       getAccessToken: () => activeAuth?.getSession()?.accessToken,
       getStreamState: getJoystickStreamState,
-      onMessageSent: addSentJoystickChatMessage,
-      onDiagnostic: joystickTrafficDiagnostic,
-    })(text);
+      sendAction: sendJoystickAction,
+    })(request);
     return { ok: true };
   });
   registeredIpcHandlers.add('direct-message:send');
@@ -442,23 +466,33 @@ async function createWindow() {
       const parsedHistory = parseJoystickTipHistoryEvent(event);
       if (parsedHistory) await activeLifecycle.addTipHistoryFromJoystickEvent(parsedHistory);
     },
-    createGateway: (gatewayInput) => createJoystickActionCableGateway({
-      ...gatewayInput,
-      onEvent: createJoystickChatEventHandler(joystickChatCooldown, async (event) => {
-        joystickChatFeed.onGatewayEvent(event);
-        await gatewayInput.onEvent(event);
-      }),
-      onDiagnostic: joystickTrafficDiagnostic,
-      onEventEnvelope: (event) => joystickEventLogger.write(event),
-    }),
+    createGateway: (gatewayInput) => {
+      const gateway = createJoystickActionCableGateway({
+        ...gatewayInput,
+        onEvent: createJoystickChatEventHandler(joystickChatCooldown, async (event) => {
+          joystickChatFeed.onGatewayEvent(event);
+          await gatewayInput.onEvent(event);
+        }),
+        onDiagnostic: joystickTrafficDiagnostic,
+        onActionError: () => {
+          developmentLog('warn', '[Joystick] ActionCable action failed');
+          activeWindow?.webContents.send('joystick-action-cable:error');
+        },
+        onActionSent: (action) => {
+          if (action.action === 'send_message') joystickChatFeed.onMessageSent(action.text);
+        },
+        onEventEnvelope: (event) => joystickEventLogger.write(event),
+      });
+      activeJoystickActionCableGateway = gateway;
+      return gateway;
+    },
     attemptStore: {
       claimWhisperAttempt: (attempt) => activeLifecycle.claimWhisperAttempt(attempt),
       pruneWhisperAttempts: (now) => activeLifecycle.pruneWhisperAttempts(now),
     },
-    sendWhisper: (accessToken, whisper) => createJoystickWhisperClient({
-      accessToken,
+    sendWhisper: (_accessToken, whisper) => createJoystickWhisperClient({
       getStreamState: getJoystickStreamState,
-      onDiagnostic: joystickTrafficDiagnostic,
+      sendAction: sendJoystickAction,
     }).sendWhisper(whisper),
     logError: (message, diagnostic) => developmentLog('error', message, diagnostic),
     sendPublicChat: sendDropInChatMessage,

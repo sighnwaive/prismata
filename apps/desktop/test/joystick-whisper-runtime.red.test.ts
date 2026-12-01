@@ -374,7 +374,7 @@ async function runDeliveryLoggingScenario(packaged = false) {
     logError: packaged ? undefined : (message, diagnostic) => console.error(message, diagnostic),
     sendWhisper: async (_accessToken, whisper) => {
       if (whisper.username === 'FailureRecipient') {
-        throw new Error('HTTP 503 upstream unavailable; request URL https://api.joystick.tv/api/v1/chat/whispers; Authorization: Bearer access-token-must-not-leak; event ID event-id-must-not-leak; event-payload-marker-must-not-leak');
+        throw new Error('ActionCable HTTP 503 upstream unavailable; Authorization: Bearer access-token-must-not-leak; event ID event-id-must-not-leak; event-payload-marker-must-not-leak');
       }
     },
   });

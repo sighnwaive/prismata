@@ -12,12 +12,13 @@ import * as runtimeBoundary from '../electron/joystick-whisper-runtime.js';
 
 type StreamState = 'checking' | 'live' | 'offline' | 'ending-soon' | 'unknown';
 type LiveStateInput = { getStreamState: () => StreamState };
-type FetchCall = { url: string; init?: RequestInit };
+type ActionCall = Record<string, unknown>;
 type Session = { state: 'authenticated'; accessToken: string; grantedPermissions: string[] };
 type WhisperAttempt = { eventId: string; rule: 'followed'; recipient: string; attemptedAt: string };
 type GatewayInput = {
   getAccessToken: () => string | undefined;
   getGrantedPermissions: () => readonly string[];
+  getChannelId: () => string | undefined;
   onEvent: (event: unknown) => Promise<void>;
   onStatus: (status: { state: 'connected' | 'reconnecting' | 'unavailable' }) => void;
 };
@@ -58,31 +59,24 @@ const enabledWhisperRules = {
   giftSender: { enabled: false, message: '' },
 };
 
-function fakeFetch(calls: FetchCall[]) {
-  return async (url: string | URL | Request, init?: RequestInit) => {
-    calls.push({ url: String(url), init });
-    return new Response(JSON.stringify({ data: { id: 'message-1' } }), { status: 201 });
-  };
-}
-
 async function ignoreDeliveryResult(operation: () => Promise<unknown>) {
   try { await operation(); } catch { /* Blocking may reject; the request-count assertion is the contract. */ }
 }
 
 async function exerciseChatRoutes(state: StreamState) {
-  const calls = new Map(['client', 'scheduled', 'reminder-test', 'direct'].map((route) => [route, [] as FetchCall[]]));
+  const actions = new Map(['client', 'scheduled', 'reminder-test', 'direct'].map((route) => [route, [] as ActionCall[]]));
+  const sendActionFor = (route: string) => async (action: ActionCall) => { actions.get(route)!.push(action); };
   const getStreamState = () => state;
   const client = liveAwareChatClient({
-    accessToken: 'access-token',
     getStreamState,
-    fetchImpl: fakeFetch(calls.get('client')!),
+    sendAction: sendActionFor('client'),
   });
   await ignoreDeliveryResult(() => client.sendMessage({ text: 'Client send' }));
 
   const scheduledSender = liveAwareChatSender({
     getAccessToken: () => 'access-token',
     getStreamState,
-    fetchImpl: fakeFetch(calls.get('scheduled')!),
+    sendAction: sendActionFor('scheduled'),
   });
   const scheduler = createFlipACoinScheduler({
     send: scheduledSender,
@@ -96,7 +90,7 @@ async function exerciseChatRoutes(state: StreamState) {
   const reminderTestSender = liveAwareChatSender({
     getAccessToken: () => 'access-token',
     getStreamState,
-    fetchImpl: fakeFetch(calls.get('reminder-test')!),
+    sendAction: sendActionFor('reminder-test'),
     throwIfUnavailable: true,
     throwOnError: true,
   });
@@ -105,14 +99,14 @@ async function exerciseChatRoutes(state: StreamState) {
   const directSender = liveAwareDirectMessageSender({
     getAccessToken: () => 'access-token',
     getStreamState,
-    fetchImpl: fakeFetch(calls.get('direct')!),
+    sendAction: sendActionFor('direct'),
   });
-  await ignoreDeliveryResult(() => directSender('Manual direct message'));
+  await ignoreDeliveryResult(() => directSender({ username: 'ManualViewer', text: 'Manual direct message' }));
 
-  return Object.fromEntries([...calls].map(([route, requests]) => [route, requests.map(({ url }) => url)]));
+  return Object.fromEntries(actions);
 }
 
-test('every public chat route fails closed unless the authoritative stream state is exactly live', async (t) => {
+test('public chat routes and manual whispers fail closed unless the authoritative stream state is exactly live', async (t) => {
   for (const state of ['offline', 'ending-soon', 'checking', 'unknown'] as const) {
     await t.test(`${state} blocks shared client, scheduled, reminder-test, and direct sends`, async () => {
       assert.deepEqual(await exerciseChatRoutes(state), {
@@ -124,17 +118,17 @@ test('every public chat route fails closed unless the authoritative stream state
     });
   }
 
-  await t.test('live allows all public chat routes', async () => {
+  await t.test('live allows public chat routes and sends manual whispers through ActionCable', async () => {
     assert.deepEqual(await exerciseChatRoutes('live'), {
-      client: Array(1).fill('https://api.joystick.tv/api/v1/chat/messages'),
-      scheduled: Array(1).fill('https://api.joystick.tv/api/v1/chat/messages'),
-      'reminder-test': Array(1).fill('https://api.joystick.tv/api/v1/chat/messages'),
-      direct: Array(1).fill('https://api.joystick.tv/api/v1/chat/messages'),
+      client: [{ action: 'send_message', text: 'Client send' }],
+      scheduled: [{ action: 'send_message', text: 'Scheduled message' }],
+      'reminder-test': [{ action: 'send_message', text: 'Test reminder' }],
+      direct: [{ action: 'send_whisper', username: 'ManualViewer', text: 'Manual direct message' }],
     });
   });
 });
 
-test('Electron main supplies its authoritative stream state to scheduled, test, and direct chat composition', () => {
+test('Electron main supplies its authoritative stream state to scheduled, test, and direct whisper composition', () => {
   const mainSource = readFileSync(fileURLToPath(new URL('../electron/main.mjs', import.meta.url)), 'utf8');
   const schedulerStart = mainSource.indexOf('const flipACoinScheduler =');
   const schedulerEnd = mainSource.indexOf('function wireIpc()', schedulerStart);

@@ -2,43 +2,41 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createJoystickChatClient, createAuthenticatedJoystickChatSender } from '../src/joystick-chat.js';
 
-test('Joystick chat POST uses the documented endpoint, auth header, and text body', async () => {
-  let call: { url: string; init?: RequestInit } | undefined;
+test('Joystick public chat sends an ActionCable action for its authenticated channel without impersonation fields', async () => {
+  const actions: Record<string, unknown>[] = [];
   const client = createJoystickChatClient({
-    accessToken: 'access-token',
     getStreamState: () => 'live',
-    fetchImpl: async (url, init) => {
-      call = { url: String(url), init };
-      return new Response(JSON.stringify({ data: { id: 'message-1' } }), { status: 201 });
-    },
+    sendAction: async (action) => { actions.push(action); },
   });
 
-  const response = await client.sendMessage({ text: 'Flip a Coin' });
+  await client.sendMessage({ text: 'Hello ActionCable' });
 
-  assert.equal(call?.url, 'https://api.joystick.tv/api/v1/chat/messages');
-  assert.equal(call?.init?.method, 'POST');
-  assert.deepEqual(Object.fromEntries(new Headers(call?.init?.headers).entries()), {
-    authorization: 'Bearer access-token',
-    'content-type': 'application/json',
+  assert.deepEqual(actions, [{ action: 'send_message', text: 'Hello ActionCable' }]);
+});
+
+test('Joystick chat client forwards the documented ActionCable send_message action', async () => {
+  const actions: Record<string, unknown>[] = [];
+  const client = createJoystickChatClient({
+    getStreamState: () => 'live',
+    sendAction: async (action) => { actions.push(action); },
   });
-  assert.equal(call?.init?.body, JSON.stringify({ text: 'Flip a Coin' }));
-  assert.deepEqual(response, { data: { id: 'message-1' } });
+  await client.sendMessage({ text: 'Flip a Coin' });
+  assert.deepEqual(actions, [{ action: 'send_message', text: 'Flip a Coin' }]);
 });
 
 test('Joystick chat rejects invalid text and does not invent a channel field', async () => {
-  const client = createJoystickChatClient({ accessToken: 'access-token', getStreamState: () => 'live', fetchImpl: async () => new Response('{}') });
+  const client = createJoystickChatClient({ getStreamState: () => 'live', sendAction: async () => {} });
   await assert.rejects(client.sendMessage({ text: '   ' }), /text is required/);
   await assert.rejects(client.sendMessage({ text: 42 as unknown as string }), /text must be a string/);
 });
 
-test('Joystick chat reports non-2xx responses without exposing the token', async () => {
+test('Joystick chat propagates ActionCable send errors', async () => {
   const client = createJoystickChatClient({
-    accessToken: 'secret-token',
     getStreamState: () => 'live',
-    fetchImpl: async () => new Response(JSON.stringify({ error: 'denied' }), { status: 403, statusText: 'Forbidden' }),
+    sendAction: async () => { throw new Error('Joystick ActionCable connection is unavailable'); },
   });
   await assert.rejects(client.sendMessage({ text: 'hello' }), (error: unknown) =>
-    error instanceof Error && /403/.test(error.message) && /denied/.test(error.message) && !error.message.includes('secret-token'));
+    error instanceof Error && /ActionCable connection is unavailable/.test(error.message));
 });
 
 test('authenticated sender uses the session token and safely skips without a session', async () => {
@@ -70,25 +68,15 @@ test('stream-gate diagnostics do not falsely identify a reminder as Flip a Coin'
   assert.doesNotMatch(diagnostics[0]!, /Flip a Coin/);
 });
 
-test('authenticated public sends publish to chat history only after successful delivery', async () => {
-  const sent: Array<{ text: string; response: unknown }> = [];
+test('authenticated public sender sends a plain ActionCable message action', async () => {
+  const actions: Array<Record<string, unknown>> = [];
   const sender = createAuthenticatedJoystickChatSender({
     getAccessToken: () => 'session-token',
     getStreamState: () => 'live',
-    createClient: () => ({ sendMessage: async () => ({ id: 'server-message' }) }),
-    onMessageSent: (text, response) => sent.push({ text, response }),
+    sendAction: async (action) => { actions.push(action); },
   });
   await sender({ message: 'Scheduled from Prismata' });
-  assert.deepEqual(sent, [{ text: 'Scheduled from Prismata', response: { id: 'server-message' } }]);
-
-  const failed = createAuthenticatedJoystickChatSender({
-    getAccessToken: () => 'session-token',
-    getStreamState: () => 'live',
-    createClient: () => ({ sendMessage: async () => { throw new Error('delivery failed'); } }),
-    onMessageSent: (text, response) => sent.push({ text, response }),
-  });
-  await failed({ message: 'Not delivered' });
-  assert.equal(sent.length, 1, 'failed delivery is never added to history');
+  assert.deepEqual(actions, [{ action: 'send_message', text: 'Scheduled from Prismata' }]);
 });
 
 test('manual reminder sender reports unavailable authentication to its caller', async () => {

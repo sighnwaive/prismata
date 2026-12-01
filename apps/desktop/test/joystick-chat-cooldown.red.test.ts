@@ -9,20 +9,19 @@ import {
   createJoystickChatEventHandler,
 } from '../src/joystick-chat.js';
 import { createJoystickActionCableGateway } from '../src/joystick-gateway.js';
-import { createJoystickWhisperClient } from '../src/joystick-whispers.js';
 
 function chatMessageEvent(id: string, options: {
   bot?: boolean;
   visibility?: string;
   type?: string;
-  topic?: string;
+  topic?: string | null;
 } = {}) {
   return {
     receivedAt: '2026-11-05T12:00:00.000Z',
     event: {
       v: 2,
       type: options.type ?? 'new_message',
-      topic: options.topic ?? 'chat.message',
+      ...(options.topic === null ? {} : { topic: options.topic ?? 'chat.message' }),
       id,
       channel_id: 'channel-1',
       occurred_at: '2026-11-05T12:00:00Z',
@@ -63,6 +62,18 @@ test('successful public sends suppress the exact text until ten qualifying publi
   assert.equal(await send(cooldown, 'Thanks for watching', sent), true, 'the tenth viewer message opens the gate');
   assert.equal(await send(cooldown, 'Thanks for watching', sent), false, 'a successful resend starts a fresh counter of ten');
   assert.deepEqual(sent, ['Thanks for watching', 'Thanks for watching']);
+});
+
+test('documented v2 chat events without topic decrement the public-send cooldown', async () => {
+  const cooldown = createJoystickChatCooldown();
+  const sent: string[] = [];
+  await send(cooldown, 'Thanks for watching', sent);
+  for (let index = 0; index < 9; index += 1) {
+    cooldown.onGatewayEvent(chatMessageEvent(`topicless-${index}`, { topic: null }));
+  }
+  assert.equal(await send(cooldown, 'Thanks for watching', sent), false);
+  cooldown.onGatewayEvent(chatMessageEvent('topicless-9', { topic: null }));
+  assert.equal(await send(cooldown, 'Thanks for watching', sent), true);
 });
 
 test('bot, non-chat, and non-public events do not decrement active public-send counters', async () => {
@@ -225,34 +236,22 @@ test('cooldown accepts both Gateway payloads and the event-log envelope shape', 
   assert.deepEqual(sent, ['Envelope-aware text', 'Envelope-aware text']);
 });
 
-test('the UI Direct message sender and whisper transport bypass public-send cooldowns', async () => {
+test('the UI manual whisper bypasses public-send cooldowns and is not sent to public chat', async () => {
   const cooldown = createJoystickChatCooldown();
   const publicSent: string[] = [];
   await send(cooldown, 'Same exact text', publicSent);
   assert.equal(await send(cooldown, 'Same exact text', publicSent), false);
 
-  const directSent: string[] = [];
+  const whisperRequests: string[] = [];
   const directSender = createDirectMessageSender({
     getAccessToken: () => 'access-token',
     getStreamState: () => 'live',
-    createClient: () => ({ sendMessage: async ({ text }) => { directSent.push(text); return {}; } }),
+    sendAction: async (action) => { whisperRequests.push(JSON.stringify(action)); },
   });
-  await directSender('Same exact text');
-
-  const whisperRequests: string[] = [];
-  const whisperClient = createJoystickWhisperClient({
-    accessToken: 'access-token',
-    getStreamState: () => 'live',
-    fetchImpl: async (url, init) => {
-      whisperRequests.push(`${String(url)}:${String(init?.body)}`);
-      return new Response(JSON.stringify({ sent: true, username: 'viewer' }), { status: 200 });
-    },
-  });
-  await whisperClient.sendWhisper({ username: 'viewer', text: 'Same exact text' });
+  await directSender({ username: 'viewer', text: 'Same exact text' });
 
   assert.deepEqual(publicSent, ['Same exact text']);
-  assert.deepEqual(directSent, ['Same exact text']);
   assert.deepEqual(whisperRequests, [
-    'https://api.joystick.tv/api/v1/chat/whispers:{"username":"viewer","text":"Same exact text"}',
+    '{"action":"send_whisper","username":"viewer","text":"Same exact text"}',
   ]);
 });

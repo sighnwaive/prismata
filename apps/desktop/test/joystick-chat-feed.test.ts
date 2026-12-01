@@ -24,6 +24,13 @@ test('live chat parser accepts only public Joystick v2 messages and normalizes t
   assert.deepEqual(parseJoystickChatMessage(publicChatMessage('chat-1', '  Hello\n  world <b>! </b>')), {
     id: 'chat-1', author: 'Ada', text: 'Hello world <b>! </b>', authorColor: generatedAuthorColor('Ada'),
   });
+  const { topic: _topic, ...documentedEvent } = publicChatMessage('chat-without-topic', 'Documented message');
+  assert.deepEqual(parseJoystickChatMessage(documentedEvent), {
+    id: 'chat-without-topic',
+    author: 'Ada',
+    text: 'Documented message',
+    authorColor: generatedAuthorColor('Ada'),
+  }, 'the documented v2 new_message envelope does not require a topic field');
   assert.equal(parseJoystickChatMessage({ ...publicChatMessage('private'), data: { ...publicChatMessage('private').data, visibility: 'private' } }), null);
   assert.equal(parseJoystickChatMessage({ ...publicChatMessage('wrong-type'), type: 'tipped' }), null);
   assert.equal(parseJoystickChatMessage({ ...publicChatMessage('no-author'), data: { visibility: 'public', text: 'hello' } }), null);
@@ -75,37 +82,20 @@ test('live chat feed keeps only the newest 26 unique messages and safely publish
   assert.equal(received.length, updatesBefore);
 });
 
-test('successfully sent Prismata messages append to chat history and reconcile a Gateway echo by server ID', () => {
+test('Gateway persists documented outgoing chat echoes that omit topic', () => {
   const feed = createJoystickChatFeed();
-  feed.onGatewayEvent(publicChatMessage('chat-before', 'Earlier message'));
-  const sentResponse = {
-    data: {
-      id: 'server-message-1',
-      text: 'Sent from Prismata',
-      author: { username: 'streamer', display_name: 'Streamer', color: '#123abc' },
-    },
-  };
-  feed.onMessageSent('Sent from Prismata', sentResponse);
-  assert.deepEqual(feed.list().map(({ id, author, text, authorColor }) => ({ id, author, text, authorColor })), [
-    { id: 'chat-before', author: 'Ada', text: 'Earlier message', authorColor: generatedAuthorColor('Ada') },
-    { id: 'server-message-1', author: 'Prismata', text: 'Sent from Prismata', authorColor: '#123abc' },
-  ]);
-  feed.onGatewayEvent({
-    ...publicChatMessage('server-message-1', 'Sent from Prismata', '#123abc', 'streamer'),
-    data: { ...publicChatMessage('server-message-1', 'Sent from Prismata', '#123abc', 'streamer').data,
-      author: { ...publicChatMessage('server-message-1').data.author, username: 'streamer' } },
-  });
-  assert.equal(feed.list().length, 2, 'the server echo does not duplicate a sent message with a shared server ID');
+  const { topic: _topic, ...echo } = publicChatMessage('outgoing-echo', 'Sent through ActionCable');
+  feed.onGatewayEvent(echo);
+  assert.equal(feed.list().at(-1)?.text, 'Sent through ActionCable');
 });
 
-test('sent chat without a response author or message ID uses a local row at the end of history', () => {
+test('outgoing public messages appear locally without a Gateway echo', () => {
   const feed = createJoystickChatFeed();
-  feed.onGatewayEvent(publicChatMessage('chat-before', 'Earlier message'));
-  feed.onMessageSent('A local send', {});
-  const sent = feed.list().at(-1);
-  assert.deepEqual(sent && { id: sent.id, author: sent.author, text: sent.text }, {
-    id: 'sent-local-1', author: 'Prismata', text: 'A local send',
-  });
+  feed.onMessageSent('Sent through ActionCable');
+  assert.deepEqual(feed.list().map(({ id, author, text }) => ({ id, author, text })), [
+    { id: 'sent-local-1', author: 'You', text: 'Sent through ActionCable' },
+  ]);
+  assert.equal(feed.list().length, 1, 'no Gateway event is required to display the local outgoing row');
 });
 
 test('direct-message panel places a 26-line live chat feed above the message composer', () => {
@@ -182,7 +172,19 @@ test('sandboxed preload and main expose only the live-chat list and snapshot sub
   assert.match(mainSource, /handle\('joystick-chat:list', \(\) => joystickChatFeed\.list\(\)\)/);
   assert.match(mainSource, /joystickChatFeed\.onGatewayEvent\(event\)/);
   assert.match(mainSource, /webContents\.send\('joystick-chat:listChanged', messages\)/);
-  assert.match(mainSource, /const addSentJoystickChatMessage = \(text, response\) => joystickChatFeed\.onMessageSent\(text, response\)/);
-  assert.equal((mainSource.match(/onMessageSent: addSentJoystickChatMessage/g) ?? []).length, 3,
-    'direct, scheduled, and reminder-test public sends all appear in the shared chat history');
+  assert.doesNotMatch(mainSource, /addSentJoystickChatMessage/,
+    'public feed updates no longer depend on optimistic REST responses');
+  assert.match(mainSource, /onActionSent:\s*\(action\)\s*=>\s*\{\s*if \(action\.action === 'send_message'\) joystickChatFeed\.onMessageSent\(action\.text\);\s*\}/,
+    'successfully queued public ActionCable actions appear locally and whispers stay out of the public feed');
+  const manualPublicStart = mainSource.indexOf('async function sendManualPublicChatMessage');
+  const manualPublicEnd = mainSource.indexOf('async function sendDropInChatMessage', manualPublicStart);
+  assert.ok(manualPublicStart >= 0 && manualPublicEnd > manualPublicStart, 'manual public sender is present');
+  assert.match(mainSource.slice(manualPublicStart, manualPublicEnd),
+    /sendAction:\s*sendJoystickAction/,
+    'manual public messages use the shared ActionCable gateway');
+  const dropInStart = mainSource.indexOf('async function sendDropInChatMessage');
+  const dropInEnd = mainSource.indexOf('joystickChatFeed.onListChanged', dropInStart);
+  assert.ok(dropInStart >= 0 && dropInEnd > dropInStart, 'Drop-in public sender is present');
+  assert.match(mainSource.slice(dropInStart, dropInEnd), /sendAction:\s*sendJoystickAction/,
+    'Drop-in public messages use the shared ActionCable gateway');
 });

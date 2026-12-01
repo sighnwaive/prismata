@@ -8,6 +8,7 @@ class FakeSocket {
   readonly sent: string[] = [];
   readonly listeners = new Map<string, SocketListener[]>();
   closed = false;
+  readyState = 1;
 
   addEventListener(type: string, listener: SocketListener) {
     const listeners = this.listeners.get(type) ?? [];
@@ -16,7 +17,7 @@ class FakeSocket {
   }
 
   send(value: string) { this.sent.push(value); }
-  close() { this.closed = true; this.emit('close', { code: 1000 }); }
+  close() { this.closed = true; this.readyState = 3; this.emit('close', { code: 1000 }); }
   emit(type: string, event: { data?: string; code?: number; reason?: string } = {}) {
     for (const listener of this.listeners.get(type) ?? []) listener(event);
   }
@@ -57,6 +58,92 @@ test('ActionCable handshake uses the required protocol and exact v2 subscription
   const event = { v: 2, type: 'followed', id: 'confirmed', data: { who: 'Follower' } };
   sockets[0]!.frame({ type: 'message', identifier: gatewayIdentifier, message: event });
   assert.deepEqual(received, [event]);
+  await gateway.stop();
+});
+
+test('ActionCable sends chat and whisper actions over the exact confirmed v2 subscription', async () => {
+  const sockets: FakeSocket[] = [];
+  const sentActions: unknown[] = [];
+  const gateway = createJoystickActionCableGateway({
+    getAccessToken: () => 'access token',
+    getGrantedPermissions: () => ['stream:read', 'chat:write', 'chat:whisper:write'],
+    getChannelId: () => 'channel-1',
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    onActionSent: (action) => { sentActions.push(action); },
+  });
+
+  await gateway.start();
+  const socket = sockets[0]!;
+  socket.frame({ type: 'welcome' });
+  socket.frame({ type: 'confirm_subscription', identifier: gatewayIdentifier });
+
+  await gateway.sendAction({ action: 'send_message', text: 'Hello chat' });
+  await gateway.sendAction({ action: 'send_whisper', username: 'Viewer', text: 'Hello privately' });
+
+  const actionIdentifier = gatewayIdentifier;
+  assert.deepEqual(socket.sent.slice(1).map((frame) => JSON.parse(frame)), [
+    {
+      command: 'message',
+      identifier: actionIdentifier,
+      data: JSON.stringify({ action: 'send_message', text: 'Hello chat', channel_id: 'channel-1' }),
+    },
+    {
+      command: 'message',
+      identifier: actionIdentifier,
+      data: JSON.stringify({ action: 'send_whisper', username: 'Viewer', text: 'Hello privately', channel_id: 'channel-1' }),
+    },
+  ]);
+  assert.doesNotMatch(socket.sent.slice(1).join(' '), /impersonate_streamer/);
+  assert.deepEqual(sentActions, [
+    { action: 'send_message', text: 'Hello chat' },
+    { action: 'send_whisper', username: 'Viewer', text: 'Hello privately' },
+  ]);
+  await gateway.stop();
+});
+
+test('ActionCable error frames reach the error observer instead of being mistaken for gateway events', async () => {
+  const sockets: FakeSocket[] = [];
+  const errors: string[] = [];
+  const events: unknown[] = [];
+  const gateway = createJoystickActionCableGateway({
+    getAccessToken: () => 'access token',
+    getGrantedPermissions: () => ['stream:read', 'chat:write'],
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    onActionError: (error) => { errors.push(error); },
+    onEvent: (event) => { events.push(event); },
+  });
+
+  await gateway.start();
+  const socket = sockets[0]!;
+  socket.frame({ type: 'welcome' });
+  socket.frame({ type: 'confirm_subscription', identifier: gatewayIdentifier });
+  socket.frame({ error: 'missing chat:write permission' });
+
+  assert.deepEqual(errors, ['missing chat:write permission']);
+  assert.deepEqual(events, []);
+  await gateway.stop();
+});
+
+test('ActionCable does not report a send when the confirmed socket is already closed', async () => {
+  const sockets: FakeSocket[] = [];
+  const gateway = createJoystickActionCableGateway({
+    getAccessToken: () => 'access token',
+    getGrantedPermissions: () => ['stream:read', 'chat:write'],
+    getChannelId: () => 'channel-1',
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+  });
+
+  await gateway.start();
+  const socket = sockets[0]!;
+  socket.frame({ type: 'welcome' });
+  socket.frame({ type: 'confirm_subscription', identifier: gatewayIdentifier });
+  socket.readyState = 3;
+
+  await assert.rejects(gateway.sendAction({ action: 'send_message', text: 'Test' }), /connection is unavailable/);
+  assert.deepEqual(socket.sent, [JSON.stringify({
+    command: 'subscribe',
+    identifier: gatewayIdentifier,
+  })]);
   await gateway.stop();
 });
 

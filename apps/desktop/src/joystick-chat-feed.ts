@@ -50,7 +50,8 @@ export function generatedAuthorColor(author: string): string {
 export function parseJoystickChatMessage(value: unknown): JoystickChatMessage | null {
   if (!isRecord(value)) return null;
   const event = isRecord(value.event) ? value.event : value;
-  if (event.v !== 2 || event.type !== 'new_message' || event.topic !== 'chat.message'
+  if (event.v !== 2 || event.type !== 'new_message'
+    || (event.topic !== undefined && event.topic !== 'chat.message')
     || typeof event.id !== 'string' || !event.id.trim() || event.id.trim().length > 512
     || !isRecord(event.data) || event.data.visibility !== 'public' || !isRecord(event.data.author)) return null;
 
@@ -68,21 +69,6 @@ export function parseJoystickChatMessage(value: unknown): JoystickChatMessage | 
   return { id: event.id.trim(), author: name, text, authorColor };
 }
 
-function responseRecords(value: unknown, depth = 0): Record<string, unknown>[] {
-  if (!isRecord(value) || depth > 4) return [];
-  const nested = ['event', 'data', 'message', 'result', 'chat_message']
-    .flatMap((key) => responseRecords(value[key], depth + 1));
-  return [value, ...nested];
-}
-
-function stringField(record: Record<string, unknown>, ...keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === 'string' && value.trim() && value.length <= 512) return value.trim();
-  }
-  return undefined;
-}
-
 export function createJoystickChatFeed() {
   let messages: JoystickChatMessage[] = [];
   let localMessageSequence = 0;
@@ -96,18 +82,7 @@ export function createJoystickChatFeed() {
     }
   };
   const addMessage = (message: JoystickChatMessage) => {
-    const existingIndex = messages.findIndex((current) => current.id === message.id);
-    if (existingIndex >= 0) {
-      // A POST response may only contain an ID. Keep the Prismata label while
-      // refreshing the row with the Gateway's authoritative message/color.
-      if (messages[existingIndex]?.author === 'Prismata' && message.author !== 'Prismata') {
-        messages = messages.map((current, index) => index === existingIndex
-          ? { ...message, author: 'Prismata' }
-          : current);
-        publish();
-      }
-      return;
-    }
+    if (messages.some((current) => current.id === message.id)) return;
     messages = [...messages, message].slice(-JOYSTICK_CHAT_FEED_LIMIT);
     publish();
   };
@@ -118,40 +93,20 @@ export function createJoystickChatFeed() {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    onGatewayEvent(event: unknown) {
-      const message = parseJoystickChatMessage(event);
-      if (message) addMessage(message);
-    },
-    onMessageSent(text: string, response?: unknown) {
-      const records = responseRecords(response);
-      const returnedEvent = parseJoystickChatMessage(response);
-      if (returnedEvent) {
-        addMessage({ ...returnedEvent, author: 'Prismata' });
-        return;
-      }
-      const responseRecord = records.find((record) => isRecord(record.author) || isRecord(record.user)) ?? records[0];
-      const authorValue = responseRecord && (isRecord(responseRecord.author) ? responseRecord.author
-        : isRecord(responseRecord.user) ? responseRecord.user : undefined);
-      const author = authorValue
-        ? singleLine(authorValue.display_name ?? authorValue.username ?? authorValue.name, 80)
-        : undefined;
-      const authorIdentity = authorValue
-        ? singleLine(authorValue.username ?? authorValue.name ?? author, 80)
-        : undefined;
-      const authorColor = authorValue
-        ? normalizeAuthorColor(authorValue.color ?? authorValue.chat_color ?? authorValue.username_color)
-        : undefined;
-      const serverId = (responseRecord && stringField(responseRecord, 'id', 'message_id'))
-        ?? records.map((record) => stringField(record, 'id', 'message_id')).find(Boolean);
+    onMessageSent(text: string) {
       const safeText = singleLine(text, 500);
       if (!safeText) return;
       localMessageSequence += 1;
       addMessage({
-        id: serverId ?? `sent-local-${localMessageSequence}`,
-        author: 'Prismata',
+        id: `sent-local-${localMessageSequence}`,
+        author: 'You',
         text: safeText,
-        authorColor: authorColor ?? generatedAuthorColor(authorIdentity ?? 'Prismata'),
+        authorColor: generatedAuthorColor('You'),
       });
+    },
+    onGatewayEvent(event: unknown) {
+      const message = parseJoystickChatMessage(event);
+      if (message) addMessage(message);
     },
   };
 }

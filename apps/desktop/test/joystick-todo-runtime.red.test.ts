@@ -176,8 +176,10 @@ test('Electron main wires lifecycle-backed TODO persistence into the shared, ung
   assert.match(runtimeComposition, /todoEventHandler\s*:/, 'main supplies the TODO event hook to the existing runtime');
   assert.match(runtimeComposition, /todoEventHandler\s*:[\s\S]*activeLifecycle[\s\S]*\.addTodoFromJoystickEvent\s*\(\s*parsed\s*\)/,
     'the event hook persists TODOs through the active desktop lifecycle/service');
-  assert.match(runtimeComposition, /createGateway\s*:\s*\(gatewayInput\)\s*=>\s*createJoystickActionCableGateway\(/,
+  assert.match(runtimeComposition, /createGateway\s*:\s*\(gatewayInput\)\s*=>\s*\{\s*const gateway = createJoystickActionCableGateway\(/,
     'the existing runtime gateway remains the single source of Joystick events');
+  assert.match(runtimeComposition, /activeJoystickActionCableGateway\s*=\s*gateway/,
+    'the runtime exposes that same gateway for outbound chat actions');
   assert.equal((runtimeComposition.match(/createJoystickActionCableGateway\s*\(/g) ?? []).length, 1,
     'TODO handling must not create a second gateway or socket');
 

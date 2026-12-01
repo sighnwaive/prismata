@@ -21,76 +21,52 @@ function v2Event(type: string, id: string, who?: string) {
   };
 }
 
-test('Joystick whisper POST uses the documented endpoint, bearer auth, and exact username/text body', async () => {
-  let call: { url: string; init?: RequestInit } | undefined;
+test('Joystick whispers send an ActionCable action for the authenticated channel without impersonation fields', async () => {
+  const actions: Record<string, unknown>[] = [];
   const client = createJoystickWhisperClient({
-    accessToken: 'access-token',
     getStreamState: () => 'live',
-    fetchImpl: async (url, init) => {
-      call = { url: String(url), init };
-      return new Response(JSON.stringify({ sent: true, username: 'Follower' }), { status: 200 });
-    },
+    sendAction: async (action) => { actions.push(action); },
   });
 
   await client.sendWhisper({ username: 'Follower', text: 'Thanks for following' });
 
-  assert.equal(call?.url, 'https://api.joystick.tv/api/v1/chat/whispers');
-  assert.equal(call?.init?.method, 'POST');
-  assert.deepEqual(Object.fromEntries(new Headers(call?.init?.headers).entries()), {
-    authorization: 'Bearer access-token',
-    'content-type': 'application/json',
-  });
-  assert.equal(call?.init?.body, JSON.stringify({ username: 'Follower', text: 'Thanks for following' }));
+  assert.deepEqual(actions, [{
+    action: 'send_whisper',
+    username: 'Follower',
+    text: 'Thanks for following',
+  }]);
 });
 
-test('Joystick whisper 2xx responses require a confirmed matching recipient and are never automatically retried', async () => {
-  const invalidBodies = [
-    ['malformed JSON', '{not-json'],
-    ['missing confirmation fields', JSON.stringify({ username: 'Follower' })],
-    ['explicitly not sent', JSON.stringify({ sent: false, username: 'Follower' })],
-    ['a different confirmed username', JSON.stringify({ sent: true, username: 'SomeoneElse' })],
-  ] as const;
-
-  for (const [label, body] of invalidBodies) {
-    let requests = 0;
-    const client = createJoystickWhisperClient({
-      accessToken: 'access-token',
-      getStreamState: () => 'live',
-      fetchImpl: async () => {
-        requests += 1;
-        return new Response(body, { status: 200 });
-      },
-    });
-
-    await assert.rejects(
-      client.sendWhisper({ username: 'Follower', text: 'Thanks for following' }),
-      `a 2xx response with ${label} must not confirm delivery`,
-    );
-    assert.equal(requests, 1, `a 2xx response with ${label} must not trigger an automatic retry`);
-  }
+test('Joystick whisper does not retry after an ActionCable send failure', async () => {
+  let sends = 0;
+  const client = createJoystickWhisperClient({
+    getStreamState: () => 'live',
+    sendAction: async () => {
+      sends += 1;
+      throw new Error('Joystick ActionCable connection is unavailable');
+    },
+  });
+  await assert.rejects(client.sendWhisper({ username: 'Follower', text: 'Thanks for following' }), /ActionCable connection is unavailable/);
+  assert.equal(sends, 1, 'a failed action is never automatically retried');
 });
 
 test('Joystick whisper transport fails closed while non-live and resumes only after a live state', async () => {
   let streamState: 'live' | 'offline' = 'offline';
-  let requests = 0;
+  let sends = 0;
   const client = createJoystickWhisperClient({
-    accessToken: 'access-token',
     getStreamState: () => streamState,
-    fetchImpl: async () => {
-      requests += 1;
-      return new Response(JSON.stringify({ sent: true, username: 'Follower' }), { status: 200 });
-    },
+    sendAction: async () => { sends += 1; },
   });
 
   await assert.rejects(
     client.sendWhisper({ username: 'Follower', text: 'Thanks for following' }),
     /only available while your stream is live/,
   );
-  assert.equal(requests, 0, 'a blocked whisper must not reach the HTTP transport');
+  assert.equal(sends, 0, 'a blocked whisper must not reach ActionCable');
 
   streamState = 'live';
   await client.sendWhisper({ username: 'Follower', text: 'Thanks for following' });
-  assert.equal(requests, 1, 'the HTTP transport resumes when the authoritative state becomes live');
+  assert.equal(sends, 1, 'ActionCable sends resume when the authoritative state becomes live');
 });
 
 test('confirmed v2 followed, subscribed, and resubscribed events use their separate rules', async () => {

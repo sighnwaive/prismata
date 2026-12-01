@@ -3,6 +3,11 @@ export type JoystickTrafficDiagnostic = (event: unknown) => unknown;
 const REDACTED = '[REDACTED]';
 const OMITTED = '[OMITTED]';
 
+// Temporary local debugging switch. This can print live credentials; unset it after use.
+function allowUnredactedTrafficDiagnostics(): boolean {
+  return process.env.JOYSTICK_TRAFFIC_UNREDACTED === '1';
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -78,19 +83,22 @@ function redactValue(value: unknown, key = '', seen = new WeakSet<object>(), dep
 }
 
 function parsePayload(value: unknown): unknown {
-  if (typeof value !== 'string') return redactValue(value);
+  const unredacted = allowUnredactedTrafficDiagnostics();
+  if (typeof value !== 'string') return unredacted ? value : redactValue(value);
   if (!value) return undefined;
   try {
-    return redactValue(JSON.parse(value) as unknown);
+    const parsed = JSON.parse(value) as unknown;
+    return unredacted ? parsed : redactValue(parsed);
   } catch {
     if (value.includes('=')) {
       try {
-        return redactValue(Object.fromEntries(new URLSearchParams(value).entries()));
+        const parsed = Object.fromEntries(new URLSearchParams(value).entries());
+        return unredacted ? parsed : redactValue(parsed);
       } catch { /* Fall through to omission for opaque payloads. */ }
     }
     // Unstructured payloads can contain credentials without field names.
     // Keep console diagnostics useful without copying opaque body text.
-    return OMITTED;
+    return unredacted ? value : OMITTED;
   }
 }
 
@@ -105,10 +113,21 @@ function headerNamesAndRedactedValues(headers: HeadersInit | undefined): Record<
   }
 }
 
+function headerValues(headers: HeadersInit | undefined): Record<string, string> {
+  if (!headers) return {};
+  try {
+    if (headers instanceof Headers) return Object.fromEntries([...headers.entries()]);
+    if (Array.isArray(headers)) return Object.fromEntries(headers);
+    return Object.fromEntries(Object.entries(headers));
+  } catch {
+    return { headers: String(headers) };
+  }
+}
+
 function report(onDiagnostic: JoystickTrafficDiagnostic | undefined, event: unknown): void {
   if (!onDiagnostic) return;
   try {
-    const result = onDiagnostic(redactValue(event));
+    const result = onDiagnostic(allowUnredactedTrafficDiagnostics() ? event : redactValue(event));
     if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
       void Promise.resolve(result).catch(() => {});
     }
@@ -123,10 +142,11 @@ export async function fetchWithJoystickDiagnostics(
   init: RequestInit | undefined,
   onDiagnostic?: JoystickTrafficDiagnostic,
 ): Promise<Response> {
-  const endpoint = redactUrl(String(input));
+  const unredacted = allowUnredactedTrafficDiagnostics();
+  const endpoint = unredacted ? String(input) : redactUrl(String(input));
   const method = String(init?.method ?? 'GET').toUpperCase();
   const request = {
-    headers: headerNamesAndRedactedValues(init?.headers),
+    headers: unredacted ? headerValues(init?.headers) : headerNamesAndRedactedValues(init?.headers),
     payload: parsePayload(init?.body),
   };
   report(onDiagnostic, { direction: 'outbound', transport: 'http', method, endpoint, request });
@@ -151,7 +171,7 @@ export async function fetchWithJoystickDiagnostics(
     method,
     endpoint,
     status: response.status,
-    headers: headerNamesAndRedactedValues(response.headers),
+    headers: unredacted ? headerValues(response.headers) : headerNamesAndRedactedValues(response.headers),
     response: payload,
   });
   return response;

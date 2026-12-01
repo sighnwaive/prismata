@@ -5,8 +5,6 @@ import {
   TOKEN_ENDPOINT,
   createDesktopJoystickBackend,
 } from '../src/joystick-oauth.js';
-import { createJoystickChatClient } from '../src/joystick-chat.js';
-import { createJoystickWhisperClient } from '../src/joystick-whispers.js';
 import { createJoystickActionCableGateway } from '../src/joystick-gateway.js';
 import { fetchWithJoystickDiagnostics } from '../src/joystick-traffic-diagnostics.js';
 
@@ -175,68 +173,74 @@ test('OAuth logs outgoing and incoming HTTP metadata while redacting callback, P
   ]);
 });
 
-test('public chat and whisper log outgoing and incoming HTTP payloads with nested secrets and all header values redacted', async () => {
-  const chatDiagnostics = collectDiagnostics();
-  const whisperDiagnostics = collectDiagnostics();
-  const accessToken = 'http-access-token-private-sentinel';
-  const authorization = 'Bearer http-access-token-private-sentinel';
-  const privateHeader = 'http-header-value-private-sentinel';
-  const nestedToken = 'http-nested-refresh-token-private-sentinel';
-  const chat = createJoystickChatClient({
-    accessToken,
-    getStreamState: () => 'live',
-    onDiagnostic: chatDiagnostics.onDiagnostic,
-    fetchImpl: async () => new Response(JSON.stringify({
-      data: { id: 'chat-response-id-useful', accepted_text: 'chat-useful-message', refresh_token: nestedToken },
-    }), {
-      status: 201,
-      headers: { authorization, 'x-private-response-header': privateHeader },
-    }),
-  } as Parameters<typeof createJoystickChatClient>[0] & { onDiagnostic: Diagnostic });
-  const whisper = createJoystickWhisperClient({
-    accessToken,
-    getStreamState: () => 'live',
-    onDiagnostic: whisperDiagnostics.onDiagnostic,
-    fetchImpl: async () => new Response(JSON.stringify({
-      sent: true,
-      username: 'WhisperRecipientUseful',
-      id_token: 'whisper-nested-id-token-private-sentinel',
-      metadata: { client_secret: 'whisper-client-secret-private-sentinel' },
-    }), {
-      status: 200,
-      headers: { authorization, 'x-private-response-header': privateHeader },
-    }),
-  } as Parameters<typeof createJoystickWhisperClient>[0] & { onDiagnostic: Diagnostic });
+test('ActionCable chat and whisper actions log useful outgoing frames while redacting the gateway token', async () => {
+  const diagnostics = collectDiagnostics();
+  const accessToken = 'action-cable-access-token-private-sentinel';
+  const sockets: FakeSocket[] = [];
+  const gateway = createJoystickActionCableGateway({
+    getAccessToken: () => accessToken,
+    getGrantedPermissions: () => ['stream:read', 'chat:write', 'chat:whisper:write'],
+    getChannelId: () => 'channel-id-useful',
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    onDiagnostic: diagnostics.onDiagnostic,
+  });
+  await gateway.start();
+  const socket = sockets[0]!;
+  socket.frame({ type: 'welcome' });
+  socket.frame({ type: 'confirm_subscription', identifier: gatewayIdentifier });
+  await gateway.sendAction({ action: 'send_message', text: 'chat-useful-message' });
+  await gateway.sendAction({ action: 'send_whisper', username: 'WhisperRecipientUseful', text: 'whisper-useful-message' });
+  await gateway.stop();
 
-  await chat.sendMessage({ text: 'chat-useful-message' });
-  await whisper.sendWhisper({ username: 'WhisperRecipientUseful', text: 'whisper-useful-message' });
-
-  const chatText = diagnosticsText(chatDiagnostics.events);
-  const whisperText = diagnosticsText(whisperDiagnostics.events);
-  assert.ok(chatDiagnostics.events.length >= 2, 'chat records both the outgoing request and incoming response');
-  assert.ok(whisperDiagnostics.events.length >= 2, 'whispers record both the outgoing request and incoming response');
+  const serialized = diagnosticsText(diagnostics.events);
   for (const useful of [
-    'https://api.joystick.tv/api/v1/chat/messages',
-    'POST',
+    'wss://api.joystick.tv/cable',
+    'GatewayChannel',
+    'send_message',
+    'send_whisper',
+    'channel-id-useful',
     'chat-useful-message',
-    'chat-response-id-useful',
-    '201',
-  ]) assert.ok(chatText.includes(useful), `chat diagnostics should retain useful metadata: ${useful}`);
-  for (const useful of [
-    'https://api.joystick.tv/api/v1/chat/whispers',
-    'POST',
     'WhisperRecipientUseful',
     'whisper-useful-message',
-    '200',
-  ]) assert.ok(whisperText.includes(useful), `whisper diagnostics should retain useful metadata: ${useful}`);
-  assertSecretsRedacted(chatDiagnostics.events, [accessToken, authorization, privateHeader, nestedToken]);
-  assertSecretsRedacted(whisperDiagnostics.events, [
-    accessToken,
-    authorization,
-    privateHeader,
-    'whisper-nested-id-token-private-sentinel',
-    'whisper-client-secret-private-sentinel',
-  ]);
+  ]) assert.ok(serialized.includes(useful), `ActionCable diagnostics retain useful metadata: ${useful}`);
+  assertSecretsRedacted(diagnostics.events, [accessToken]);
+});
+
+test('Joystick HTTP diagnostics can temporarily expose every redacted value when explicitly enabled', async () => {
+  const previous = process.env.JOYSTICK_TRAFFIC_UNREDACTED;
+  process.env.JOYSTICK_TRAFFIC_UNREDACTED = '1';
+  try {
+    const diagnostics = collectDiagnostics();
+    const accessToken = 'temporary-debug-access-token';
+    const refreshToken = 'temporary-debug-refresh-token';
+    const privateHeader = 'temporary-debug-header-value';
+    const endpoint = `https://api.joystick.tv/api/v1/me/identity?access_token=${accessToken}`;
+    await fetchWithJoystickDiagnostics(
+      async () => new Response(JSON.stringify({ data: { refresh_token: refreshToken } }), {
+        status: 200,
+        headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', 'x-private': privateHeader },
+      }),
+      endpoint,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', 'x-private': privateHeader },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      },
+      diagnostics.onDiagnostic,
+    );
+
+    const serialized = diagnosticsText(diagnostics.events);
+    for (const visible of [
+      accessToken,
+      refreshToken,
+      privateHeader,
+      'application/json',
+      'Bearer',
+    ]) assert.ok(serialized.includes(visible), `temporary unredacted diagnostics should include ${visible}`);
+  } finally {
+    if (previous === undefined) delete process.env.JOYSTICK_TRAFFIC_UNREDACTED;
+    else process.env.JOYSTICK_TRAFFIC_UNREDACTED = previous;
+  }
 });
 
 test('gateway diagnoses inbound and outbound frames while scrubbing URL tokens and recursively nested event secrets', async () => {
@@ -356,23 +360,10 @@ test('gateway console diagnostics skip top-level ActionCable ping frames without
   assert.equal(serializedConsoleDiagnostics.includes('ping'), false, 'the top-level ActionCable ping frame is omitted from console diagnostics');
 });
 
-test('diagnostic sink failures never print raw fetch or socket errors', async () => {
-  const rawFetchError = 'raw-fetch-error-with-fetch-token-private-sentinel';
+test('diagnostic sink failures never print raw ActionCable errors', async () => {
   const rawSocketError = 'raw-socket-error-with-socket-token-private-sentinel';
-  const fetchSinkAttempts: unknown[] = [];
   const socketSinkAttempts: unknown[] = [];
   const consoleCalls = await captureConsole(async () => {
-    const chat = createJoystickChatClient({
-      accessToken: 'error-path-access-token',
-      getStreamState: () => 'live',
-      onDiagnostic: (event: unknown) => {
-        fetchSinkAttempts.push(event);
-        throw new Error(`diagnostic sink rejected: ${JSON.stringify(event)}`);
-      },
-      fetchImpl: async () => { throw new Error(rawFetchError); },
-    } as Parameters<typeof createJoystickChatClient>[0] & { onDiagnostic: Diagnostic });
-    await assert.rejects(chat.sendMessage({ text: 'error-path-useful-message' }));
-
     const gateway = createJoystickActionCableGateway({
       getAccessToken: () => 'error-path-socket-token',
       getGrantedPermissions: () => ['stream:read'],
@@ -387,10 +378,8 @@ test('diagnostic sink failures never print raw fetch or socket errors', async ()
     await gateway.stop();
   });
 
-  assert.ok(fetchSinkAttempts.length > 0, 'failed HTTP transport attempts still reach the shared diagnostic sink');
   assert.ok(socketSinkAttempts.length > 0, 'failed socket transport attempts still reach the shared diagnostic sink');
-  const allOutput = JSON.stringify([consoleCalls, fetchSinkAttempts, socketSinkAttempts]);
-  assert.equal(allOutput.includes(rawFetchError), false, 'neither console nor diagnostics expose raw fetch error text');
+  const allOutput = JSON.stringify([consoleCalls, socketSinkAttempts]);
   assert.equal(allOutput.includes(rawSocketError), false, 'neither console nor diagnostics expose raw socket error text');
   assert.deepEqual(consoleCalls, [], 'diagnostic sink exceptions are swallowed rather than printed');
 });
@@ -481,7 +470,7 @@ test('console diagnostics recursively redact snake_case and camelCase API and pr
   assert.deepEqual(leakedSecrets, [], `console diagnostics must redact nested credential values: ${leakedSecrets.join(', ')}`);
 });
 
-test('main wires one development-only diagnostic callback into every desktop Joystick HTTP and gateway client', async () => {
+test('main wires development-only diagnostics to Joystick OAuth and ActionCable', async () => {
   const mainSource = await readFile(new URL('../electron/main.mjs', import.meta.url), 'utf8');
   const runtimeSource = await readFile(new URL('../electron/joystick-whisper-runtime.ts', import.meta.url), 'utf8');
   const declarationStart = mainSource.indexOf('const joystickTrafficDiagnostic');
@@ -502,17 +491,15 @@ test('main wires one development-only diagnostic callback into every desktop Joy
     'runtime logging is injected through the guarded main-process sink');
   assert.match(mainSource, /logError:\s*\(message, diagnostic\)\s*=>\s*developmentLog\('error', message, diagnostic\)/,
     'whisper failures use the guarded console sink');
-  assert.equal((mainSource.match(/log:\s*\(message\)\s*=>\s*developmentLog\('warn'/g) ?? []).length, 2,
-    'scheduled chat warnings use the guarded console sink');
+  assert.equal((mainSource.match(/log:\s*\(message\)\s*=>\s*developmentLog\('warn'/g) ?? []).length, 3,
+    'manual and scheduled chat warnings use the guarded console sink');
 
   const sharedName = 'joystickTrafficDiagnostic';
   const gatewayStart = mainSource.indexOf('createJoystickActionCableGateway({');
   const gatewayOptionsEnd = mainSource.indexOf('onEventEnvelope:', gatewayStart);
   const sections = [
     ['OAuth backend', mainSource.slice(mainSource.indexOf('createDesktopJoystickBackend({'), mainSource.indexOf('}),', mainSource.indexOf('createDesktopJoystickBackend({')))],
-    ['public chat sender', mainSource.slice(mainSource.indexOf('createAuthenticatedJoystickChatSender({'), mainSource.indexOf('}),', mainSource.indexOf('createAuthenticatedJoystickChatSender({')))],
     ['gateway', mainSource.slice(gatewayStart, gatewayOptionsEnd)],
-    ['whisper HTTP client', mainSource.slice(mainSource.indexOf('createJoystickWhisperClient({'), mainSource.indexOf('})', mainSource.indexOf('createJoystickWhisperClient({')))],
   ] as const;
   for (const [label, source] of sections) {
     assert.ok(source.length > 0, `main constructs the ${label}`);

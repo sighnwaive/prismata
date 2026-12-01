@@ -112,6 +112,16 @@ contextBridge.exposeInMainWorld('prismataDesktop', {
       return () => ipcRenderer.removeListener('joystick-chat:listChanged', handler);
     },
   },
+  publicChat: {
+    sendMessage: (message) => ipcRenderer.invoke('joystick-chat:send', message),
+  },
+  actionCable: {
+    onActionError: (listener) => {
+      const handler = () => listener();
+      ipcRenderer.on('joystick-action-cable:error', handler);
+      return () => ipcRenderer.removeListener('joystick-action-cable:error', handler);
+    },
+  },
   reminder: {
     get: () => ipcRenderer.invoke('reminder:get'),
     update: (settings) => ipcRenderer.invoke('reminder:update', settings),
@@ -123,7 +133,7 @@ contextBridge.exposeInMainWorld('prismataDesktop', {
     testRecord: (id) => ipcRenderer.invoke('reminder:test-record', id),
   },
   directMessage: {
-    send: (text) => ipcRenderer.invoke('direct-message:send', text),
+    send: (request) => ipcRenderer.invoke('direct-message:send', request),
   },
   joystickWhispers: {
     getSettings: () => ipcRenderer.invoke('joystick-whispers:get-settings'),
