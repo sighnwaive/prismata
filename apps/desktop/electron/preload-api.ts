@@ -80,6 +80,7 @@ export type DesktopPreloadApi = {
   directMessage: DirectMessagePreloadApi;
   joystickWhispers: JoystickWhisperPreloadApi;
   joystickChatAutomations: JoystickChatAutomationPreloadApi;
+  todoSettings: DesktopTodoSettingsPreloadApi;
   updates: UpdatePreloadApi;
   supportLogs: SupportLogsPreloadApi;
 };
@@ -115,6 +116,11 @@ export type JoystickWhisperPreloadApi = {
 export type JoystickChatAutomationPreloadApi = {
   getSettings: () => Promise<JoystickChatAutomationSettings>;
   updateSettings: (settings: JoystickChatAutomationSettings) => Promise<JoystickChatAutomationSettings>;
+};
+
+export type DesktopTodoSettingsPreloadApi = {
+  getAutoAddTodos: () => Promise<{ autoAddTodos: boolean }>;
+  setAutoAddTodos: (enabled: boolean) => Promise<{ autoAddTodos: boolean }>;
 };
 
 export type UpdateNotificationMetadata = { version: string; url: string };
@@ -200,6 +206,7 @@ export function createJoystickChatPreloadApi(input: JoystickChatPreloadApi): Joy
 
 export function createJoystickWhisperPreloadApi(input: JoystickWhisperPreloadApi): JoystickWhisperPreloadApi { return input; }
 export function createJoystickChatAutomationPreloadApi(input: JoystickChatAutomationPreloadApi): JoystickChatAutomationPreloadApi { return input; }
+export function createTodoSettingsPreloadApi(input: DesktopTodoSettingsPreloadApi): DesktopTodoSettingsPreloadApi { return input; }
 export function createSupportLogsPreloadApi(input: SupportLogsPreloadApi): SupportLogsPreloadApi {
   return {
     reportError: (report) => input.reportError(report),

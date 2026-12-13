@@ -96,5 +96,8 @@ export function normalizePersistedSettings(value: unknown): Record<string, unkno
   if ('joystickChatAutomations' in source) {
     settings.joystickChatAutomations = normalizeJoystickChatAutomationSettings(source.joystickChatAutomations);
   }
+  if ('autoAddTodos' in source) {
+    settings.autoAddTodos = source.autoAddTodos === true;
+  }
   return settings;
 }

@@ -420,6 +420,17 @@ function wireIpc() {
   handle('joystick-whispers:get-status', () => activeJoystickWhisperRuntime.getStatus());
   handle('joystick-chat-automations:get-settings', () => activeJoystickWhisperRuntime.getChatAutomationSettings());
   handle('joystick-chat-automations:update-settings', (_event, settings) => activeJoystickWhisperRuntime.updateChatAutomationSettings(settings));
+  handle('todo-settings:get', async () => {
+    await lifecycleReady;
+    return { autoAddTodos: (await activeLifecycle.getSettings())?.settings?.autoAddTodos !== false };
+  });
+  handle('todo-settings:update', async (_event, autoAddTodos) => {
+    await lifecycleReady;
+    const enabled = autoAddTodos === true;
+    const current = await activeLifecycle.getSettings();
+    await activeLifecycle.saveSettings({ ...current.settings, autoAddTodos: enabled });
+    return { autoAddTodos: enabled };
+  });
 }
 
 async function createWindow() {
@@ -469,7 +480,12 @@ async function createWindow() {
     },
     todoEventHandler: async (event) => {
       const parsed = parseJoystickTodoEvent(event);
-      if (parsed) await activeLifecycle.addTodoFromJoystickEvent(parsed);
+      if (parsed) {
+        // Fail open: only an explicit autoAddTodos=false disables automatic TODO additions.
+        let autoAddTodos = true;
+        try { autoAddTodos = (await activeLifecycle?.getSettings())?.settings?.autoAddTodos !== false; } catch {}
+        if (autoAddTodos) await activeLifecycle.addTodoFromJoystickEvent(parsed);
+      }
       const parsedHistory = parseJoystickTipHistoryEvent(event);
       if (parsedHistory) await activeLifecycle.addTipHistoryFromJoystickEvent(parsedHistory);
       const parsedActivity = parseJoystickActivityFeedEvent(event);

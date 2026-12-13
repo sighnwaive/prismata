@@ -157,6 +157,10 @@ contextBridge.exposeInMainWorld('prismataDesktop', {
     getSettings: () => ipcRenderer.invoke('joystick-chat-automations:get-settings'),
     updateSettings: (settings) => ipcRenderer.invoke('joystick-chat-automations:update-settings', settings),
   },
+  todoSettings: {
+    getAutoAddTodos: () => ipcRenderer.invoke('todo-settings:get'),
+    setAutoAddTodos: (enabled) => ipcRenderer.invoke('todo-settings:update', enabled),
+  },
   updates: {
     onUpdateAvailable: (listener) => {
       const handler = (_event, metadata) => listener(metadata);
