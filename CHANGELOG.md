@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project adheres to Semantic Versioning.
 
+## [0.1.8]
+
+### Added
+
+- Added a clickable green "(update)" link next to the version number in the desktop panel that appears when an update is available and opens the release page.
+
 ## [0.1.7]
 
 ### Added
