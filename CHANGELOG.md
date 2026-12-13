@@ -6,7 +6,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [0.1.7]
 
-### Addded
+### Added
 
 - Added persistent follower and subscription counts per app run session, stored across restarts (history only for now).
 - Added per-session token totals accumulated from tip events, stored across restarts (history only for now).
