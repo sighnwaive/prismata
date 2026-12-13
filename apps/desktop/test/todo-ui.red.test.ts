@@ -79,6 +79,8 @@ test('TODO rows expose an info icon whose hover shows the details tooltip and wh
   assertPageMatches(/button\.onclick = \(\) => \{ tooltip\.hidden = true; dialog\.hidden = false; close\.focus\(\); \}/, 'clicking the info icon opens the modal');
   assertPageMatches(/dialog\.setAttribute\('role', 'dialog'\); dialog\.setAttribute\('aria-modal', 'true'\)/, 'the details open in an accessible modal');
   assertPageMatches(/appendTodoInfoDetails\(tooltip, todo\)[\s\S]*?appendTodoInfoDetails\(panel, todo\)/, 'the modal shows the same details as the tooltip');
+  assertPageMatches(/const title = document\.createElement\('p'\); title\.className = 'todo-info-title'; title\.textContent = todo\.itemName; panel\.append\(title\); appendTodoInfoDetails\(panel, todo\)/, 'the modal shows the TODO item title above the details');
+  assertPageMatches(/\.todo-info-dialog-panel \.todo-info-title \{[^}]*font-weight: 650;/, 'the modal item title is styled as a heading line');
   assertPageMatches(/dialog\.addEventListener\('keydown', \(event\) => \{ if \(event\.key === 'Escape'\) closeDialog\(\); \}\)/, 'Escape closes the modal');
   assert.doesNotMatch(page, /\.todo-details:hover \.todo-tooltip|\.todo-details:focus \.todo-tooltip/, 'the tooltip no longer appears on details hover or focus');
 });
