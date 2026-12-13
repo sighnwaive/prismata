@@ -182,6 +182,10 @@ test('message fields expose matching variable help by hover/focus and click-to-o
     'keyboard focus reveals its tooltip');
   assert.ok(/onclick|click/.test(page),
     'activating the info icon opens the dialog');
+  assert.ok(/button\.todo-info-button, button\.message-variable-info/.test(page),
+    'the variable info icon shares the TODO info icon styling');
+  assert.ok(!page.includes('background:#26344a'),
+    'the variable info icon is no longer rendered as a filled circle');
 
   for (const context of ['whisper', 'drop-in', 'slash-command']) {
     assert.ok(new RegExp(`createMessageVariableInfo\\(['"]${context}['"]\\)`).test(page),

@@ -68,11 +68,19 @@ test('the completion button reflects edit state immediately and returns to norma
     'rerendering rows after a successful save clears edit mode');
 });
 
-test('TODO details appear in a hover and keyboard-focus tooltip while Complete stays visible', () => {
-  assertPageMatches(/const details = document\.createElement\(['"]div['"]\); details\.className = 'todo-details'; details\.tabIndex = 0/, 'a focusable TODO details trigger');
-  assertPageMatches(/tooltip\.setAttribute\('role', 'tooltip'\); details\.setAttribute\('aria-describedby', tooltip\.id\)/, 'an accessible tooltip description');
-  assertPageMatches(/\.todo-details:hover \.todo-tooltip, \.todo-details:focus \.todo-tooltip \{ display: block; \}/, 'tooltip display on hover or keyboard focus');
-  assertPageMatches(/button\.onclick = \(\) => completed \? undoCompleteTodo\(todo\) : completeTodo\(todo\); actions\.append\(button\)/, 'a visible checkmark or undo action beside the TODO details');
+test('TODO rows expose an info icon whose hover shows the details tooltip and whose click opens a modal', () => {
+  assertPageMatches(/const details = document\.createElement\(['"]div['"]\); details\.className = 'todo-details';/, 'the TODO details block');
+  assertPageMatches(/button\.onclick = \(\) => completed \? undoCompleteTodo\(todo\) : completeTodo\(todo\); actions\.append\(button\);\s*actions\.append\(createTodoInfoControl\(todo\)\)/, 'the info icon sits at the rightmost side of the row actions beside the visible checkmark or undo action');
+  assertPageMatches(/button\.className = 'secondary todo-info-button'/, 'an info icon button in the row actions');
+  assertPageMatches(/button\.innerHTML = '<svg viewBox="0 0 24 24"[^>]*><circle cx="12" cy="12" r="9"><\/circle><path d="M12 11v5M12 8h\.01"><\/path><\/svg>'/, 'the info-circle icon used by the automations help');
+  assertPageMatches(/tooltip\.setAttribute\('role', 'tooltip'\); tooltip\.hidden = true; button\.setAttribute\('aria-describedby', tooltip\.id\)/, 'an accessible tooltip described by the info icon');
+  assertPageMatches(/button\.addEventListener\('mouseenter', \(\) => \{ infoHovered = true; updateTooltip\(\); \}\)/, 'hovering the info icon reveals its tooltip');
+  assertPageMatches(/button\.addEventListener\('focus', \(\) => \{ infoFocused = true; updateTooltip\(\); \}\)/, 'keyboard focus reveals its tooltip');
+  assertPageMatches(/button\.onclick = \(\) => \{ tooltip\.hidden = true; dialog\.hidden = false; close\.focus\(\); \}/, 'clicking the info icon opens the modal');
+  assertPageMatches(/dialog\.setAttribute\('role', 'dialog'\); dialog\.setAttribute\('aria-modal', 'true'\)/, 'the details open in an accessible modal');
+  assertPageMatches(/appendTodoInfoDetails\(tooltip, todo\)[\s\S]*?appendTodoInfoDetails\(panel, todo\)/, 'the modal shows the same details as the tooltip');
+  assertPageMatches(/dialog\.addEventListener\('keydown', \(event\) => \{ if \(event\.key === 'Escape'\) closeDialog\(\); \}\)/, 'Escape closes the modal');
+  assert.doesNotMatch(page, /\.todo-details:hover \.todo-tooltip|\.todo-details:focus \.todo-tooltip/, 'the tooltip no longer appears on details hover or focus');
 });
 
 test('TODO rows are bordered cards with a white checkmark completion action', () => {
