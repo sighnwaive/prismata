@@ -112,6 +112,14 @@ contextBridge.exposeInMainWorld('prismataDesktop', {
       return () => ipcRenderer.removeListener('activity-feed:listChanged', handler);
     },
   },
+  sessionStats: {
+    current: () => ipcRenderer.invoke('session-stats:current'),
+    onChanged: (listener) => {
+      const handler = (_event, snapshot) => listener(snapshot);
+      ipcRenderer.on('session-stats:changed', handler);
+      return () => ipcRenderer.removeListener('session-stats:changed', handler);
+    },
+  },
   joystickChat: {
     list: () => ipcRenderer.invoke('joystick-chat:list'),
     onListChanged: (listener) => {

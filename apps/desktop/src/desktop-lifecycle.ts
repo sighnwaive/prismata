@@ -2,7 +2,7 @@ import * as os from 'node:os';
 import { isReachableAddress as isCanonicalReachableAddress } from './ip-address.js';
 import { createDesktopService } from './desktop-service.js';
 import { createMdnsDiscoveryAdapter, type DiscoveryAdapter } from './discovery.js';
-import type { ActivityFeedRecord, JoystickTodoEventInput, SettingsSnapshot, TipHistoryRecord, TodoRecord } from './local-store.js';
+import type { ActivityFeedRecord, JoystickTodoEventInput, SessionHistoryRecord, SettingsSnapshot, TipHistoryRecord, TodoRecord } from './local-store.js';
 import { certificateCoversHost, createProtectedFileStore, createTransportIdentityStore } from './transport-identity.js';
 
 export type NetworkInterfaceChoice = { name: string; address: string; family: 'IPv4' | 'IPv6' };
@@ -22,7 +22,7 @@ export type DesktopTodoLifecycle = {
 type NetworkInterfaceMap = ReturnType<typeof os.networkInterfaces>;
 const TODO_COMPLETION_RETENTION_MS = 30_000;
 
-export function createDesktopLifecycle(input: { dataFile: string; instanceId?: string; discovery?: DiscoveryAdapter; port?: number; lanHost?: string; advertisedAddress?: string; displayName?: string; fingerprint?: string; onDiscoveryError?: (error: unknown) => void; serviceFactory?: typeof createDesktopService; identityStore?: ReturnType<typeof createTransportIdentityStore>; networkInterfaces?: () => NetworkInterfaceMap }) {
+export function createDesktopLifecycle(input: { dataFile: string; instanceId?: string; discovery?: DiscoveryAdapter; port?: number; lanHost?: string; advertisedAddress?: string; displayName?: string; fingerprint?: string; onDiscoveryError?: (error: unknown) => void; serviceFactory?: typeof createDesktopService; identityStore?: ReturnType<typeof createTransportIdentityStore>; networkInterfaces?: () => NetworkInterfaceMap; sessionId?: string; sessionStartedAt?: string }) {
   const discovery = input.discovery ?? createMdnsDiscoveryAdapter();
   const serviceFactory = input.serviceFactory ?? createDesktopService;
   let selectedAddress = input.advertisedAddress;
@@ -33,6 +33,7 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
   const todoListeners = new Set<(snapshot: TodoRecord[]) => void>();
   const tipHistoryListeners = new Set<(snapshot: TipHistoryRecord[]) => void>();
   const activityFeedListeners = new Set<(snapshot: ActivityFeedRecord[]) => void>();
+  const sessionStatsListeners = new Set<(snapshot: SessionHistoryRecord) => void>();
   const todoExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function clearTodoExpiryTimers() {
@@ -116,12 +117,29 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
     }
   }
 
+  async function listServiceSessionHistory(): Promise<SessionHistoryRecord[]> {
+    const listSessionHistory = (service as typeof service & { listSessionHistory?: () => Promise<SessionHistoryRecord[]> }).listSessionHistory;
+    return typeof listSessionHistory === 'function' ? listSessionHistory.call(service) : [];
+  }
+
+  async function publishSessionStatsSnapshot() {
+    const snapshot = (await listServiceSessionHistory())[0];
+    if (!snapshot) return;
+    for (const listener of sessionStatsListeners) {
+      try {
+        listener({ ...snapshot });
+      } catch {
+        // Stats listeners are independent from persistence and one another.
+      }
+    }
+  }
+
   return {
     getStatus: () => ({ ...status }),
     async start() {
       let replacement: typeof service | undefined;
       try {
-        replacement = await serviceFactory({ dataFile: input.dataFile, instanceId: status.instanceId });
+        replacement = await serviceFactory({ dataFile: input.dataFile, instanceId: status.instanceId, sessionId: input.sessionId, sessionStartedAt: input.sessionStartedAt });
         if (!selectedAddress && replacement.getSettings) {
           selectedAddress = String((await replacement.getSettings()).settings.advertisedAddress ?? '') || undefined;
         }
@@ -195,6 +213,29 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
       activityFeedListeners.add(listener);
       return () => activityFeedListeners.delete(listener);
     },
+    async recordSessionEventFromJoystickEvent(entry: ActivityFeedRecord) {
+      if (!service) throw new Error('desktop service is unavailable');
+      // Only the allowlisted counting fields flow to the store; usernames are never persisted per session.
+      const counted = await service.recordSessionEvent({ eventId: entry.eventId, type: entry.type, occurredAt: entry.occurredAt });
+      if (counted) await publishSessionStatsSnapshot();
+      return counted;
+    },
+    async recordSessionTokenEventFromJoystickEvent(entry: TipHistoryRecord) {
+      if (!service) throw new Error('desktop service is unavailable');
+      // Only eventId, amount, and occurredAt flow to the token ledger; title/viewer/source are never persisted per session.
+      const counted = await service.recordSessionTokenEvent({ eventId: entry.eventId, amount: entry.amount, occurredAt: entry.occurredAt });
+      if (counted) await publishSessionStatsSnapshot();
+      return counted;
+    },
+    async currentSessionStats() {
+      if (!service) throw new Error('desktop service is unavailable');
+      const snapshot = (await listServiceSessionHistory())[0];
+      return snapshot ? { ...snapshot } : null;
+    },
+    onSessionStatsChanged(listener: (snapshot: SessionHistoryRecord) => void) {
+      sessionStatsListeners.add(listener);
+      return () => sessionStatsListeners.delete(listener);
+    },
     async completeTodo(id: string) {
       if (!service) throw new Error('desktop service is unavailable');
       const completed = await service.completeTodo(id);
@@ -257,7 +298,7 @@ export function createDesktopLifecycle(input: { dataFile: string; instanceId?: s
           const identity = await identityStore.loadOrCreate(advertisedHost, eligibleAddresses);
           assertCertificateCoversHost(identity.cert, advertisedHost);
 
-          replacement = await serviceFactory({ dataFile: input.dataFile, instanceId: status.instanceId, tls: identity });
+          replacement = await serviceFactory({ dataFile: input.dataFile, instanceId: status.instanceId, tls: identity, sessionId: input.sessionId, sessionStartedAt: input.sessionStartedAt });
           const address = await replacement.start(input.port ?? 0, lanHost) as { address?: string; port: number };
           const todos = replacement.listTodos ? await replacement.listTodos() : [];
           const previous = service;

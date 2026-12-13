@@ -146,9 +146,15 @@ if (process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland') 
 }
 
 let activeLifecycle;
+// One session identity per app process run: every lifecycle recreation (LAN
+// enable/disable) reuses the same id and start time so session stats stay continuous.
+const desktopSessionId = randomUUID();
+const desktopSessionStartedAt = new Date().toISOString();
 const lifecycleManager = createDesktopLifecycleManager(async () => createDesktopLifecycle({
   dataFile: `${app.getPath('userData')}/prismata.state.sqlite`,
   lanHost: process.env.PRISMATA_LAN_HOST,
+  sessionId: desktopSessionId,
+  sessionStartedAt: desktopSessionStartedAt,
 }));
 let latestReleaseUrl;
 let activeAuth;
@@ -159,6 +165,7 @@ let removeJoystickWhisperStatusListener;
 let removeTodoListChangedListener;
 let removeTipHistoryChangedListener;
 let removeActivityFeedChangedListener;
+let removeSessionStatsChangedListener;
 let joystickEventLogger;
 let joystickEventPruneTimer;
 let runtimeShutdownPromise;
@@ -235,6 +242,8 @@ function shutdownRuntime() {
     removeTipHistoryChangedListener = undefined;
     removeActivityFeedChangedListener?.();
     removeActivityFeedChangedListener = undefined;
+    removeSessionStatsChangedListener?.();
+    removeSessionStatsChangedListener = undefined;
   });
 
   return runtimeShutdownPromise;
@@ -314,6 +323,10 @@ function wireIpc() {
   handle('activity-feed:list', async () => {
     await lifecycleReady;
     return activeLifecycle.listActivityFeed();
+  });
+  handle('session-stats:current', async () => {
+    await lifecycleReady;
+    return activeLifecycle.currentSessionStats();
   });
   handle('joystick-chat:list', () => joystickChatFeed.list());
   handle('joystick-chat:send', async (_event, request) => {
@@ -488,8 +501,10 @@ async function createWindow() {
       }
       const parsedHistory = parseJoystickTipHistoryEvent(event);
       if (parsedHistory) await activeLifecycle.addTipHistoryFromJoystickEvent(parsedHistory);
+      if (parsedHistory) await activeLifecycle.recordSessionTokenEventFromJoystickEvent?.(parsedHistory);
       const parsedActivity = parseJoystickActivityFeedEvent(event);
       if (parsedActivity) await activeLifecycle.addActivityFeedFromJoystickEvent(parsedActivity);
+      if (parsedActivity) await activeLifecycle.recordSessionEventFromJoystickEvent?.(parsedActivity);
     },
     createGateway: (gatewayInput) => {
       const gateway = createJoystickActionCableGateway({
@@ -545,6 +560,9 @@ async function createWindow() {
   removeActivityFeedChangedListener = activeLifecycle.onActivityFeedChanged((snapshot) => {
     activeWindow?.webContents.send('activity-feed:listChanged', snapshot);
   });
+  removeSessionStatsChangedListener = activeLifecycle.onSessionStatsChanged((snapshot) => {
+    activeWindow?.webContents.send('session-stats:changed', snapshot);
+  });
   window.on('closed', () => {
     if (activeWindow === window) {
       activeWindow = undefined;
@@ -556,6 +574,8 @@ async function createWindow() {
       removeTipHistoryChangedListener = undefined;
       removeActivityFeedChangedListener?.();
       removeActivityFeedChangedListener = undefined;
+      removeSessionStatsChangedListener?.();
+      removeSessionStatsChangedListener = undefined;
       // macOS keeps the app alive when its last window closes. Stop the
       // background runtime there; on Windows/Linux, before-quit owns teardown.
       if (process.platform === 'darwin') void shutdownRuntime();
@@ -651,6 +671,8 @@ app.on('before-quit', (event) => {
     removeTodoListChangedListener = undefined;
     removeActivityFeedChangedListener?.();
     removeActivityFeedChangedListener = undefined;
+    removeSessionStatsChangedListener?.();
+    removeSessionStatsChangedListener = undefined;
     for (const channel of registeredIpcHandlers) ipcMain.removeHandler(channel);
     registeredIpcHandlers.clear();
     ipcWired = false;

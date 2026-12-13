@@ -50,6 +50,19 @@ export type ActivityFeedPreloadApi = {
   onListChanged: (listener: (snapshot: ActivityFeedRecord[]) => void) => () => void;
 };
 
+export type SessionStatsSnapshot = {
+  sessionId: string;
+  startedAt: string;
+  followedCount: number;
+  subscribedCount: number;
+  tokenTotal: number;
+};
+
+export type SessionStatsPreloadApi = {
+  current: () => Promise<SessionStatsSnapshot | null>;
+  onChanged: (listener: (snapshot: SessionStatsSnapshot) => void) => () => void;
+};
+
 export type JoystickChatPreloadApi = {
   list: () => Promise<JoystickChatMessage[]>;
   onListChanged: (listener: (messages: JoystickChatMessage[]) => void) => () => void;
@@ -73,6 +86,7 @@ export type DesktopPreloadApi = {
   todos: TodoPreloadApi;
   tipHistory: TipHistoryPreloadApi;
   activityFeed: ActivityFeedPreloadApi;
+  sessionStats: SessionStatsPreloadApi;
   joystickChat: JoystickChatPreloadApi;
   publicChat: PublicChatPreloadApi;
   actionCable: ActionCablePreloadApi;
@@ -176,6 +190,23 @@ export function createActivityFeedPreloadApi(input: ActivityFeedPreloadApi): Act
     onListChanged(listener) {
       let active = true;
       const unsubscribe = input.onListChanged((snapshot) => {
+        if (active) listener(snapshot);
+      });
+      return () => {
+        if (!active) return;
+        active = false;
+        unsubscribe();
+      };
+    },
+  };
+}
+
+export function createSessionStatsPreloadApi(input: SessionStatsPreloadApi): SessionStatsPreloadApi {
+  return {
+    current: () => input.current(),
+    onChanged(listener) {
+      let active = true;
+      const unsubscribe = input.onChanged((snapshot) => {
         if (active) listener(snapshot);
       });
       return () => {

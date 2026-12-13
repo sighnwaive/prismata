@@ -8,6 +8,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 - Added a persistent Activity Feed for follows and subscriptions, retaining the latest 200 events.
+- Added persistent follower and subscription counts per app run session, stored across restarts (history only for now).
+- Added per-session token totals accumulated from tip events, stored across restarts (history only for now).
+- Added a text-only per-session display of follower, subscriber, and token totals in the desktop panel.
 - Added Joystick messages over ActionCable.
 - Added a version check at startup.
 

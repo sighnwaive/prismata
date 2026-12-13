@@ -45,7 +45,7 @@ test('tip history survives SQLite reopen and TODO expiry without expiration or d
 
   try {
     const first = await open();
-    assert.equal(first.schemaVersion, 11, 'the store reports the current schema version');
+    assert.equal(first.schemaVersion, 13, 'the store reports the current schema version');
     assert.equal(typeof first.recordTipHistory, 'function', 'SQLite store exposes durable tip-history recording');
     assert.equal(typeof first.listTipHistory, 'function', 'SQLite store exposes a distinct tip-history list');
     if (typeof first.recordTipHistory !== 'function' || typeof first.listTipHistory !== 'function') return;
@@ -85,7 +85,7 @@ test('tip history survives SQLite reopen and TODO expiry without expiration or d
 
     const inspection = new Database(file, { readonly: true });
     try {
-      assert.equal(inspection.pragma('user_version', { simple: true }), 11,
+      assert.equal(inspection.pragma('user_version', { simple: true }), 13,
         'the on-disk SQLite schema is migrated through Activity Feed persistence');
       const tableNames = (inspection.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map(({ name }) => name);
       const storedRows = tableNames.flatMap((name) => {

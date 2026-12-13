@@ -16,8 +16,10 @@ export type TodoInput = { itemName: unknown; viewer?: unknown; note?: unknown };
 export type JoystickTodoEventInput = { eventId: string; itemName: string; viewer?: string; tokenAmount?: number; occurredAt?: string; source?: SourceLabel };
 export type TipHistoryRecord = { eventId: string; title: string; viewer?: string; amount?: number; occurredAt?: string; source?: SourceLabel };
 export type ActivityFeedRecord = { eventId: string; type: 'followed' | 'subscribed'; username: string; occurredAt: string };
+export type SessionEventRecord = { eventId: string; type: 'followed' | 'subscribed'; occurredAt: string };
+export type SessionHistoryRecord = { sessionId: string; startedAt: string; followedCount: number; subscribedCount: number; tokenTotal: number };
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 13;
 const EPOCH = new Date(0).toISOString();
 const WHISPER_ATTEMPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const TODO_COMPLETION_RETENTION_MS = 30_000;
@@ -28,7 +30,7 @@ const TODO_VIEWER_MAX_LENGTH = 100;
 const TODO_NOTE_MAX_LENGTH = 2_000;
 const JOYSTICK_TODO_EVENT_ID_MAX_LENGTH = 512;
 
-export async function createLocalStore(file: string, options: { now?: () => number } = {}) {
+export async function createLocalStore(file: string, options: { now?: () => number; sessionId?: string; sessionStartedAt?: string } = {}) {
   const now = options.now ?? Date.now;
   const legacy = file !== ':memory:' ? readLegacyState(file) : undefined;
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -48,6 +50,14 @@ export async function createLocalStore(file: string, options: { now?: () => numb
   const startupTime = readNow(now);
   pruneExpiredTodos(db, startupTime);
   pruneJoystickTodoEventIds(db, startupTime);
+  // Per-app-run session identity, distinct from the mobile-auth `sessions` table.
+  // Opening with a sessionId guarantees exactly one session_history row for the run;
+  // counters live on the row, so reopening continues them instead of duplicating.
+  const sessionId = typeof options.sessionId === 'string' && options.sessionId !== '' ? options.sessionId : undefined;
+  if (sessionId) {
+    db.prepare('INSERT INTO session_history (session_id, started_at, followed_count, subscribed_count) VALUES (?, ?, 0, 0) ON CONFLICT(session_id) DO NOTHING')
+      .run(sessionId, normalizeTodoOccurredAt(options.sessionStartedAt) ?? new Date(startupTime).toISOString());
+  }
 
   const getSettings = (): SettingsSnapshot => {
     const row = db.prepare('SELECT value, revision, updated_at AS updatedAt, origin FROM settings WHERE id = 1').get() as { value: string; revision: number; updatedAt: string; origin: string };
@@ -183,6 +193,41 @@ export async function createLocalStore(file: string, options: { now?: () => numb
     async listActivityFeed(): Promise<ActivityFeedRecord[]> {
       return db.prepare(`SELECT event_id AS eventId, type, username, occurred_at AS occurredAt
         FROM activity_feed ORDER BY occurred_at DESC, event_id DESC`).all().map(mapActivityFeedRecord);
+    },
+    async recordSessionEvent(input: SessionEventRecord): Promise<boolean> {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Session event input must be an object');
+      const eventId = normalizeJoystickTodoEventId(input.eventId);
+      if (input.type !== 'followed' && input.type !== 'subscribed') throw new TypeError('unknown session event type');
+      const occurredAt = normalizeTodoOccurredAt(input.occurredAt) ?? new Date(readNow(now)).toISOString();
+      if (!sessionId) return false;
+      return db.transaction(() => {
+        const inserted = db.prepare(`INSERT INTO session_events (event_id, session_id, type, occurred_at)
+          VALUES (?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`)
+          .run(eventId, sessionId, input.type, occurredAt);
+        if (inserted.changes !== 1) return false;
+        const counter = input.type === 'followed' ? 'followed_count' : 'subscribed_count';
+        db.prepare(`UPDATE session_history SET ${counter} = ${counter} + 1 WHERE session_id = ?`).run(sessionId);
+        return true;
+      })();
+    },
+    async recordSessionTokenEvent(input: { eventId: string; amount?: number; occurredAt?: string }): Promise<boolean> {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Session token event input must be an object');
+      const eventId = normalizeJoystickTodoEventId(input.eventId);
+      const amount = normalizeTodoTokenAmount(input.amount) ?? 0;
+      const occurredAt = normalizeTodoOccurredAt(input.occurredAt) ?? new Date(readNow(now)).toISOString();
+      if (!sessionId) return false;
+      return db.transaction(() => {
+        const inserted = db.prepare(`INSERT INTO session_token_events (event_id, session_id, amount, occurred_at)
+          VALUES (?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`)
+          .run(eventId, sessionId, amount, occurredAt);
+        if (inserted.changes !== 1) return false;
+        db.prepare('UPDATE session_history SET token_total = token_total + ? WHERE session_id = ?').run(amount, sessionId);
+        return true;
+      })();
+    },
+    async listSessionHistory(): Promise<SessionHistoryRecord[]> {
+      return db.prepare(`SELECT session_id AS sessionId, started_at AS startedAt, followed_count AS followedCount, subscribed_count AS subscribedCount, token_total AS tokenTotal
+        FROM session_history ORDER BY started_at DESC, session_id ASC`).all() as SessionHistoryRecord[];
     },
     async completeTodo(id: string): Promise<boolean> {
       const completedAt = new Date(readNow(now)).toISOString();
@@ -420,6 +465,39 @@ function migrate(db: Database.Database, legacy?: LegacyState) {
     );
     CREATE INDEX IF NOT EXISTS activity_feed_occurred_at ON activity_feed (occurred_at DESC);
     PRAGMA user_version = 11;`);
+  // session_history counts followers/subscribers per app run; it is distinct from the
+  // mobile-auth `sessions` table, and session_events is its dedupe ledger of counted events.
+  if (version < 12) db.exec(`CREATE TABLE IF NOT EXISTS session_history (
+      session_id TEXT PRIMARY KEY,
+      started_at TEXT NOT NULL,
+      followed_count INTEGER NOT NULL DEFAULT 0,
+      subscribed_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS session_events (
+      event_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('followed', 'subscribed')),
+      occurred_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_events_session_id ON session_events (session_id);
+    PRAGMA user_version = 12;`);
+  // token_total accumulates tip amounts per session run; session_token_events is its
+  // dedupe ledger. The migration is purely additive and never rebuilds session_events.
+  if (version < 13) {
+    // Guard the column add so a replay over an already-migrated database (a user_version
+    // downgrade in tests) does not re-add an existing column.
+    const hasTokenTotal = (db.pragma('table_info(session_history)') as Array<{ name: string }>)
+      .some(({ name }) => name === 'token_total');
+    if (!hasTokenTotal) db.exec('ALTER TABLE session_history ADD COLUMN token_total INTEGER NOT NULL DEFAULT 0');
+    db.exec(`CREATE TABLE IF NOT EXISTS session_token_events (
+      event_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      amount INTEGER NOT NULL DEFAULT 0,
+      occurred_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_token_events_session_id ON session_token_events (session_id);
+    PRAGMA user_version = 13;`);
+  }
 }
 
 function pruneActivityFeed(db: Database.Database) {

@@ -2,13 +2,13 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import { createLocalStore, type ActivityFeedRecord, type DeviceRecord, type JoystickTodoEventInput, type SourceLabel, type TipHistoryRecord, type TodoInput, type TodoRecord } from './local-store.js';
+import { createLocalStore, type ActivityFeedRecord, type DeviceRecord, type JoystickTodoEventInput, type SessionEventRecord, type SessionHistoryRecord, type SourceLabel, type TipHistoryRecord, type TodoInput, type TodoRecord } from './local-store.js';
 import { CONFIRMATION_CODE_ALPHABET, CONFIRMATION_CODE_LENGTH, isConfirmationCode } from '@prismata/sync';
 
 type Request = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> };
 type Result = { status: number; body?: unknown };
 export type DesktopTlsOptions = { key: string; cert: string; fingerprint: string };
-type ServiceOptions = { dataFile?: string; instanceId?: string; now?: () => number; tls?: DesktopTlsOptions; serverFactory?: typeof createServer };
+type ServiceOptions = { dataFile?: string; instanceId?: string; now?: () => number; tls?: DesktopTlsOptions; serverFactory?: typeof createServer; sessionId?: string; sessionStartedAt?: string };
 type Session = { sessionId: string; deviceId: string; refreshHash: string; expiresAt: number };
 
 const TODO_ITEM_NAME_MAX_LENGTH = 200;
@@ -135,7 +135,7 @@ export function parseJoystickActivityFeedEvent(event: unknown): ActivityFeedReco
 
 export async function createDesktopService(options: ServiceOptions = {}) {
   const now = options.now ?? Date.now;
-  const store = await createLocalStore(options.dataFile ?? ':memory:', { now });
+  const store = await createLocalStore(options.dataFile ?? ':memory:', { now, sessionId: options.sessionId, sessionStartedAt: options.sessionStartedAt });
   const instanceId = options.instanceId ?? `desktop-${randomUUID()}`;
   const sessions = new Map<string, Session>();
   const refreshSessions = new Map<string, string>();
@@ -232,6 +232,9 @@ export async function createDesktopService(options: ServiceOptions = {}) {
       listTipHistory: (): Promise<TipHistoryRecord[]> => store.listTipHistory(),
       recordActivityFeed: (input: ActivityFeedRecord): Promise<ActivityFeedRecord | null> => store.recordActivityFeed(input),
       listActivityFeed: (): Promise<ActivityFeedRecord[]> => store.listActivityFeed(),
+      recordSessionEvent: (input: SessionEventRecord): Promise<boolean> => store.recordSessionEvent(input),
+      recordSessionTokenEvent: (input: { eventId: string; amount?: number; occurredAt?: string }): Promise<boolean> => store.recordSessionTokenEvent(input),
+      listSessionHistory: (): Promise<SessionHistoryRecord[]> => store.listSessionHistory(),
       completeTodo: (id: string): Promise<boolean> => store.completeTodo(id),
       undoCompleteTodo: (id: string): Promise<boolean> => store.undoCompleteTodo(id),
       removeTodo: (id: string): Promise<boolean> => store.removeTodo(id),
