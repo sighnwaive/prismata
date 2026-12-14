@@ -1,6 +1,6 @@
 export type JoystickTrafficDiagnostic = (event: unknown) => unknown;
 
-const REDACTED = '[REDACTED]';
+export const REDACTED = '[REDACTED]';
 const OMITTED = '[OMITTED]';
 
 // Temporary local debugging switch. This can print live credentials; unset it after use.
@@ -53,7 +53,7 @@ function redactUrl(value: string): string {
   }
 }
 
-function redactValue(value: unknown, key = '', seen = new WeakSet<object>(), depth = 0): unknown {
+export function redactValue(value: unknown, key = '', seen = new WeakSet<object>(), depth = 0): unknown {
   if (isHeadersKey(key)) {
     if (Array.isArray(value)) return value.map((item) => Array.isArray(item) ? [item[0], REDACTED] : REDACTED);
     if (isRecord(value)) return Object.fromEntries(Object.keys(value).map((headerName) => [headerName, REDACTED]));

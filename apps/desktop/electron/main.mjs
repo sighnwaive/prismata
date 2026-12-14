@@ -25,6 +25,7 @@ if (app.isPackaged) {
 await import('tsx/esm');
 
 let supportLogService;
+let joystickRawEventTracker;
 const pendingSupportLogWrites = new Set();
 
 function persistSupportError(report) {
@@ -62,6 +63,7 @@ const { createSupportLogService, sanitizeSupportLogContext } = await import('../
 supportLogService = createSupportLogService({
   userDataPath: app.getPath('userData'),
   downloadsPath: app.getPath('downloads'),
+  drainPendingRawLogWrites: () => joystickRawEventTracker?.flush() ?? Promise.resolve(),
 });
 
 function quitAfterMainError(error) {
@@ -109,7 +111,7 @@ const [
   { createJoystickActionCableGateway },
   { createJoystickWhisperClient },
   { createJoystickWhisperRuntime },
-  { createJoystickEventLogger },
+  { createJoystickRawEventTracker },
 ] = await Promise.all([
   import('@prismata/core'),
   import('../src/auth-flow.ts'),
@@ -130,7 +132,7 @@ const [
   import('../src/joystick-gateway.ts'),
   import('../src/joystick-whispers.ts'),
   import('./joystick-whisper-runtime.ts'),
-  import('../src/joystick-event-log.ts'),
+  import('../src/joystick-raw-event-log.ts'),
 ]);
 
 traceStartup('ts-imports-loaded');
@@ -166,8 +168,6 @@ let removeTodoListChangedListener;
 let removeTipHistoryChangedListener;
 let removeActivityFeedChangedListener;
 let removeSessionStatsChangedListener;
-let joystickEventLogger;
-let joystickEventPruneTimer;
 let runtimeShutdownPromise;
 let ipcWired = false;
 let lifecycleReady = Promise.resolve();
@@ -521,7 +521,7 @@ async function createWindow() {
         onActionSent: (action) => {
           if (action.action === 'send_message') joystickChatFeed.onMessageSent(action.text);
         },
-        onEventEnvelope: (event) => joystickEventLogger.write(event),
+        onEventEnvelope: (event) => joystickRawEventTracker?.recordInboundFrame(event),
       });
       activeJoystickActionCableGateway = gateway;
       return gateway;
@@ -620,14 +620,9 @@ app.whenReady().then(async () => {
   traceStartup('app-ready');
   Menu.setApplicationMenu(null);
 
-  joystickEventLogger = createJoystickEventLogger({
+  joystickRawEventTracker = createJoystickRawEventTracker({
     userDataPath: app.getPath('userData'),
-    isDevelopment: !app.isPackaged,
   });
-  await joystickEventLogger.start();
-  developmentLog('log', joystickEventLogger.getCurrentLogFilePath());
-  joystickEventPruneTimer = setInterval(() => { void joystickEventLogger.pruneExpired(); }, 24 * 60 * 60 * 1000);
-  joystickEventPruneTimer.unref?.();
 
   if (process.env.PRISMATA_ELECTRON_SMOKE_TEST === '1') {
     process.exit(0);
@@ -657,11 +652,10 @@ app.on('before-quit', (event) => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
-  if (joystickEventPruneTimer) clearInterval(joystickEventPruneTimer);
   void shutdownRuntime().then(async () => {
     await drainSupportLogWrites();
     try {
-      await joystickEventLogger?.flush();
+      await joystickRawEventTracker?.flush();
     } catch {
       // Diagnostic writes must never prevent the app from quitting.
     }

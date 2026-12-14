@@ -40,11 +40,11 @@ Run `pnpm --filter @prismata/desktop build` on the target OS to type-check and c
 
 Desktop local settings must work without network access. Joystick sign-in is optional for opening and using the offline desktop shell. Mobile uses its local cache while the desktop, LAN, Joystick, or mDNS/DNS-SD is unavailable, then retries queued sync when connectivity returns.
 
-### Development Joystick event diagnostics
+### Joystick raw inbound event diagnostics
 
-Unpackaged desktop development builds append complete, unredacted Joystick gateway event envelopes (including viewer identifiers and message contents) to `logs/joystick-events-YYYY-MM-DD.jsonl` inside Electron's `userData` directory. This is **development-only**: local diagnostic files are not written by packaged/production builds and are pruned after 30 days. Protect them like private account data; normal operating-system app-data permissions apply. There is **no size cap**, so disk use depends on gateway event volume.
+All desktop builds (development and packaged) append inbound Joystick ActionCable event envelopes to `logs/joystick-raw-events.jsonl` inside Electron's `userData` directory, one JSON object (`receivedAt` + `frame`) per line. Outbound actions and subscriptions are never recorded. Payloads are recursively redacted before writing: tokens, secrets, API keys, authorization and credential values, passwords, OAuth codes/state/PKCE verifiers, and sensitive URL query values are replaced with `[REDACTED]`; message types, identifiers, timestamps, and non-sensitive payload data are preserved. The file directory is created with owner-only permissions (`0700`), the file itself is owner-only (`0600`), and the active log is capped at 100 MB: when the cap would be exceeded the log is rotated by an O(1) rename, keeping a single backup generation (`joystick-raw-events.jsonl.old`) so writing stays append-only and cheap. The logs directory therefore holds at most roughly 200 MB (active log plus one backup); an externally oversized log is rotated whole rather than truncated. Protect this file like private account data; review it before sharing. It is included in bug-report ZIP exports alongside `application-errors.jsonl`.
 
-Unpackaged builds also emit structured console diagnostics for app-owned Joystick OAuth HTTP, public chat/whisper HTTP, and gateway WebSocket traffic. Console payloads are recursively redacted (including tokens, OAuth codes/state/PKCE verifier, credentials, header values, and sensitive URL query values); packaged builds emit no new traffic diagnostics. OAuth console entries cover only Prismata's browser handoff and loopback callback metadata—not HTTP requests made by the browser. These sanitized console diagnostics are separate from the intentionally unredacted local JSONL event log: raw event envelopes are never piped to the console.
+Unpackaged builds also emit structured console diagnostics for app-owned Joystick OAuth HTTP, public chat/whisper HTTP, and gateway WebSocket traffic. Console payloads are recursively redacted (including tokens, OAuth codes/state/PKCE verifier, credentials, header values, and sensitive URL query values); packaged builds emit no new traffic diagnostics. OAuth console entries cover only Prismata's browser handoff and loopback callback metadata—not HTTP requests made by the browser. Console diagnostics are separate from the raw JSONL event log: raw event envelopes are never piped to the console.
 
 The platform `userData` locations for the Prismata app are:
 
@@ -52,7 +52,7 @@ The platform `userData` locations for the Prismata app are:
 - **macOS:** `~/Library/Application Support/Prismata`
 - **Linux:** `$XDG_CONFIG_HOME/Prismata`, or `~/.config/Prismata` when `XDG_CONFIG_HOME` is unset
 
-Find the current path with Electron `app.getPath('userData')`; append `/logs/joystick-events-YYYY-MM-DD.jsonl` to that path. These logs can contain private event data and should be reviewed before sharing.
+Find the current path with Electron `app.getPath('userData')`; append `/logs/joystick-raw-events.jsonl` to that path. This log contains private event data and should be reviewed before sharing.
 
 ## Authentication and pairing
 

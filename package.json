@@ -39,6 +39,7 @@
     "check:mobile-metro": "sh scripts/check-mobile-metro.sh",
     "check:core-app-kit": "sh scripts/check-core-app-kit.sh",
     "check:desktop-electron-red": "sh scripts/check-desktop-electron-red.sh",
+    "check:desktop-raw-event-tracking-red": "sh scripts/check-desktop-raw-event-tracking-red.sh",
     "check:dotenvx-dev-red": "sh scripts/check-dotenvx-dev-red.sh",
     "check:backend-legacy-rls-red": "sh scripts/check-backend-legacy-rls-red.sh",
     "check:joystick-oauth-red": "sh scripts/check-joystick-oauth-red.sh",

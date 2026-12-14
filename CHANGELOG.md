@@ -9,6 +9,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Added
 
 - Added a clickable green "(update)" link next to the version number in the desktop panel that appears when an update is available and opens the release page.
+- Added always-on raw Joystick socket event logging, exported with error logs.
 
 ## [0.1.7]
 

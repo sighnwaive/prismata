@@ -36,7 +36,7 @@ test('Electron main-process destructuring stays aligned with Promise.all imports
     'createJoystickActionCableGateway',
     'createJoystickWhisperClient',
     'createJoystickWhisperRuntime',
-    'createJoystickEventLogger',
+    'createJoystickRawEventTracker',
   ]);
   assert.deepEqual(paths, [
     '@prismata/core',
@@ -58,6 +58,6 @@ test('Electron main-process destructuring stays aligned with Promise.all imports
     '../src/joystick-gateway.ts',
     '../src/joystick-whispers.ts',
     './joystick-whisper-runtime.ts',
-    '../src/joystick-event-log.ts',
+    '../src/joystick-raw-event-log.ts',
   ]);
 });

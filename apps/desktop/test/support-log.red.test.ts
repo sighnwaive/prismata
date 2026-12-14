@@ -448,7 +448,7 @@ test('support-log persists only allowlisted failure context and bounds relevant 
   });
 });
 
-test('support-log ZIP contains only the error log and is written under the supplied Downloads directory', async () => {
+test('support-log ZIP contains the error log plus a separate (here empty) raw event entry and is written under the supplied Downloads directory', async () => {
   await withTempDirectory(async (directory) => {
     const userDataPath = join(directory, 'user-data');
     const downloadsPath = join(directory, 'Downloads');
@@ -482,9 +482,16 @@ test('support-log ZIP contains only the error log and is written under the suppl
     assert.equal(archives.length, 1, 'one error-log ZIP is created in Downloads');
     const archive = await readFile(join(downloadsPath, archives[0]!));
     const entries = readZipEntries(archive);
-    assert.equal(entries.length, 1, 'the archive contains only the support error log');
+    assert.equal(entries.length, 2,
+      'the archive contains the error log plus the deliberately included raw event entry');
+    assert.equal(entries[0]!.name, 'application-errors.jsonl',
+      'the error log is the first archive entry');
+    assert.equal(entries[1]!.name, 'joystick-raw-events.jsonl',
+      'the raw event log is a separate, deliberately included archive entry');
+    assert.equal(entries[1]!.contents.length, 0,
+      'the raw event entry is present but empty when no raw events were recorded');
     assert.doesNotMatch(entries[0]!.name, /joystick|event-envelope/i,
-      'Joystick event-envelope logs are never included');
+      'the error log entry is free of Joystick event-envelope data');
     const exportedLog = entries[0]!.contents.toString('utf8');
     assert.match(exportedLog, /Archive this application error/,
       'the archive includes persisted application errors');
@@ -664,8 +671,13 @@ test('main captures uncaught exceptions and rejections as errors and wires only 
   assert.ok(/process\.on\(\s*['"]unhandledRejection['"]\s*,\s*quitAfterMainError\s*\)/.test(mainSource));
   assert.ok(/function quitAfterMainError\(error\) \{[\s\S]*?process\.exitCode = 1;[\s\S]*?reportMainError\(error\)[\s\S]*?drainSupportLogWrites[\s\S]*?app\.quit\(\)/.test(mainSource),
     'fatal main-process errors are recorded and drained before a nonzero graceful quit');
-  assert.ok(!/createJoystickEventLogger[\s\S]{0,500}exportLogs/.test(mainSource),
-    'support-log export is not routed through the private Joystick event-envelope logger');
+  // The retired-logger guard (export not routed through the private Joystick
+  // event-envelope logger) was removed: `createJoystickEventLogger` no longer
+  // exists anywhere in the repo, so the negative regex was vacuous. The
+  // invariant it shadowed — the export carries no private event-envelope data
+  // — is pinned exactly by the ZIP content test above, which seeds a legacy
+  // `joystick-events-*.jsonl` and asserts the archive contains only
+  // `application-errors.jsonl` and `joystick-raw-events.jsonl`.
 });
 
 test('shell reports application errors and offers a bug-icon export beside Joystick with success only after export', () => {
